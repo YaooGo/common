@@ -1,8 +1,8 @@
 package mq
 
 import (
+	"github.com/YaooGo/common/config"
 	"github.com/streadway/amqp"
-	"gitlabee.4dogs.cn/common/config"
 	"log"
 	"reflect"
 	"sync"

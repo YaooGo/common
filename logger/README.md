@@ -15,7 +15,7 @@ if err != nil {
 >
 > 改方法需要配合config组件使用
 >
-> 该方法会自动读取配置文件中的logfile字段参数并初始化，具体参考config组件（http://gitlabee.4dogs.cn/common/config）
+> 该方法会自动读取配置文件中的logfile字段参数并初始化，具体参考config组件（http://github.com/YaooGo/common/config）
 >
 > 初始化语句必须在config初始化语句之后
 

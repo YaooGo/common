@@ -5,7 +5,7 @@ import (
 	"errors"
 	"github.com/olivere/elastic"
 	log "github.com/sirupsen/logrus"
-	"gitlabee.4dogs.cn/common/config"
+	"github.com/YaooGo/common/config"
 	"sync"
 )
 

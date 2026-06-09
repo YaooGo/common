@@ -18,7 +18,7 @@
 
 ```
 import (
-    "gitlabee.4dogs.cn/common/elastic"
+    "github.com/YaooGo/common/elastic"
 )
 
 func main() {
@@ -45,7 +45,7 @@ func main() {
 
 ```
 import (
-    "gitlabee.4dogs.cn/common/elastic"
+    "github.com/YaooGo/common/elastic"
 )
 
 func CreateIndex(ctx context.Context, indexname string) error {
@@ -65,7 +65,7 @@ func CreateIndex(ctx context.Context, indexname string) error {
 
 ```
 import (
-    "gitlabee.4dogs.cn/common/elastic"
+    "github.com/YaooGo/common/elastic"
 )
 
 func ExistsIndex(ctx context.Context, indexname string) {
@@ -87,7 +87,7 @@ func ExistsIndex(ctx context.Context, indexname string) {
 
 ```
 import (
-    "gitlabee.4dogs.cn/common/elastic"
+    "github.com/YaooGo/common/elastic"
 )
 
 func ExistsType(ctx context.Context, indexname, typ string) {
@@ -110,7 +110,7 @@ func ExistsType(ctx context.Context, indexname, typ string) {
 
 ```
 import (
-    "gitlabee.4dogs.cn/common/elastic"
+    "github.com/YaooGo/common/elastic"
 )
 
 func  CreateMaping(ctx context.Context, indexname, typ string) {
@@ -134,7 +134,7 @@ func  CreateMaping(ctx context.Context, indexname, typ string) {
 
 ```
 import (
-    "gitlabee.4dogs.cn/common/elastic"
+    "github.com/YaooGo/common/elastic"
 )
 
 func DeleteIndex(ctx context.Context, indexname string) {
@@ -157,7 +157,7 @@ func DeleteIndex(ctx context.Context, indexname string) {
 
 ```
 import (
-    "gitlabee.4dogs.cn/common/elastic"
+    "github.com/YaooGo/common/elastic"
 )
 
 func AddDataByJson(ctx context.Context, index string, typ string) {
@@ -180,7 +180,7 @@ func AddDataByJson(ctx context.Context, index string, typ string) {
 
 ```
 import (
-    "gitlabee.4dogs.cn/common/elastic"
+    "github.com/YaooGo/common/elastic"
 )
 
 type Task struct {
@@ -221,7 +221,7 @@ func AddDataByStruct(ctx context.Context, index string, typ string) {
 
 ```
 import (
-    "gitlabee.4dogs.cn/common/elastic"
+    "github.com/YaooGo/common/elastic"
 )
 
 func DeleteData(ctx context.Context, index, typ, id string) {
@@ -244,7 +244,7 @@ func DeleteData(ctx context.Context, index, typ, id string) {
 
 ```
 import (
-    "gitlabee.4dogs.cn/common/elastic"
+    "github.com/YaooGo/common/elastic"
 )
 
 func UpdateData(ctx context.Context, index string, typ string, id string) {
@@ -272,7 +272,7 @@ func UpdateData(ctx context.Context, index string, typ string, id string) {
 
 ```
 import (
-    "gitlabee.4dogs.cn/common/elastic"
+    "github.com/YaooGo/common/elastic"
 )
 
 func (e *ElasticServices) FindOne(ctx context.Context, index string, typ string, id string) {
@@ -296,7 +296,7 @@ func (e *ElasticServices) FindOne(ctx context.Context, index string, typ string,
 
 ```
 import (
-    "gitlabee.4dogs.cn/common/elastic"
+    "github.com/YaooGo/common/elastic"
 )
 
 type Task struct {
@@ -327,7 +327,7 @@ func (e *ElasticServices) FindAll(ctx context.Context, index string, typ string)
 
 ```
 import (
-    "gitlabee.4dogs.cn/common/elastic"
+    "github.com/YaooGo/common/elastic"
 )
 
 func FindCount(ctx context.Context, index string, typ string) {
@@ -349,7 +349,7 @@ func FindCount(ctx context.Context, index string, typ string) {
 
 ```
 import (
-    "gitlabee.4dogs.cn/common/elastic"
+    "github.com/YaooGo/common/elastic"
 )
 
 type Task struct {
@@ -381,7 +381,7 @@ func FindAllByPage(ctx context.Context, index string, typ string, size, page int
 
 ```
 import (
-    "gitlabee.4dogs.cn/common/elastic"
+    "github.com/YaooGo/common/elastic"
 )
 
 func FindAllBySort(ctx context.Context, index string, typ string) {
@@ -412,7 +412,7 @@ func FindAllBySort(ctx context.Context, index string, typ string) {
 
 ```
 import (
-    "gitlabee.4dogs.cn/common/elastic"
+    "github.com/YaooGo/common/elastic"
 )
 
 
@@ -422,7 +422,7 @@ import (
 
 ```
 import (
-    "gitlabee.4dogs.cn/common/elastic"
+    "github.com/YaooGo/common/elastic"
 )
 
 
@@ -432,7 +432,7 @@ import (
 
 ```
 import (
-    "gitlabee.4dogs.cn/common/elastic"
+    "github.com/YaooGo/common/elastic"
 )
 
 
@@ -442,7 +442,7 @@ import (
 
 ```
 import (
-    "gitlabee.4dogs.cn/common/elastic"
+    "github.com/YaooGo/common/elastic"
 )
 
 

@@ -29,7 +29,7 @@
 > 在main函数中添加初始化语句
 
 ```
-import 	"gitlabee.4dogs.cn/common/mq"
+import 	"github.com/YaooGo/common/mq"
 
 func main() {
     ......
@@ -43,7 +43,7 @@ func main() {
 #### (2)发送消息
 
 ```
-import 	"gitlabee.4dogs.cn/common/mq"
+import 	"github.com/YaooGo/common/mq"
 
 //异步发送实例
 func kafka1() {
@@ -87,7 +87,7 @@ func kafka2() {
 
 ```
 import (
-	"gitlabee.4dogs.cn/common/mq"
+	"github.com/YaooGo/common/mq"
 )
 
 //声明一个继承sarama.ConsumerGroupHandler接口的结构体
@@ -152,7 +152,7 @@ func main() {
 
 ```
 import (
-	"gitlabee.4dogs.cn/common/mq"
+	"github.com/YaooGo/common/mq"
 )
 
 func Productmsg(msgBody string) error {
@@ -175,7 +175,7 @@ import (
 
 )
 import (
-    "gitlabee.4dogs.cn/common/mq"
+    "github.com/YaooGo/common/mq"
 	"fmt"
 	"github.com/streadway/amqp"
 )

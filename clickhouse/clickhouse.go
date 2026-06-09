@@ -3,7 +3,7 @@ package clickhouse
 import (
 	"database/sql"
 	log "github.com/sirupsen/logrus"
-	"gitlabee.4dogs.cn/common/config"
+	"github.com/YaooGo/common/config"
 	"gorm.io/driver/clickhouse"
 	"gorm.io/gorm"
 	"time"

@@ -69,7 +69,7 @@
 
 ```
 import (
-    "gitlabee.4dogs.cn/common/file"
+    "github.com/YaooGo/common/file"
 )
 datastring, err := file.ReadCsv("./tempPath.csv")
 fmt.Println(stringp1, err)
@@ -94,7 +94,7 @@ fmt.Println(stringp1, err)
 
 ```
 import (
-    "gitlabee.4dogs.cn/common/file"
+    "github.com/YaooGo/common/file"
 )
 
 //控制器函数
@@ -147,7 +147,7 @@ func ReadCsvFromFormfile(c *gin.Context) {
 
 ```
 import (
-    "gitlabee.4dogs.cn/common/file"
+    "github.com/YaooGo/common/file"
 )
 var data = [][]string{
     []string{"列1", "列2", "列3", "列4", "列5"},

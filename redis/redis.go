@@ -4,7 +4,7 @@ import (
 	"errors"
 	goredis "github.com/go-redis/redis/v8"
 	log "github.com/sirupsen/logrus"
-	"gitlabee.4dogs.cn/common/config"
+	"github.com/YaooGo/common/config"
 	"sync"
 )
 

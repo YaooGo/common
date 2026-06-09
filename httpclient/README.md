@@ -15,7 +15,7 @@ h, err := httpclient.NewHttpSend("service_jinhua", "/api/retrieve/events/getData
 ```
 
 > 注：需要配合config组件使用
-> 其中service_jinhua是配置文件中client字段下的名称，具体参考config组件（http://gitlabee.4dogs.cn/common/config）
+> 其中service_jinhua是配置文件中client字段下的名称，具体参考config组件（http://github.com/YaooGo/common/config）
 
 # 二.相关请求参数设置
 

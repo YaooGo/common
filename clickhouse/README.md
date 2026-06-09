@@ -14,7 +14,7 @@
 
 ```
 import (
-    "gitlabee.4dogs.cn/common/clickhouse"
+    "github.com/YaooGo/common/clickhouse"
 )
 
 func main() {
@@ -34,7 +34,7 @@ func main() {
 package models
 
 import (
-	"gitlabee.4dogs.cn/common/clickhouse"
+	"github.com/YaooGo/common/clickhouse"
 	"time"
 )
 

@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"gitlabee.4dogs.cn/common/config"
+	"github.com/YaooGo/common/config"
 	"io"
 	"io/ioutil"
 	"net/http"

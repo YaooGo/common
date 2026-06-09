@@ -44,8 +44,8 @@
 
 ```
 import (
-    "gitlabee.4dogs.cn/common/server"
-    "gitlabee.4dogs.cn/common/file"
+    "github.com/YaooGo/common/server"
+    "github.com/YaooGo/common/file"
 )
 filepath := "./test.csv"
 defer file.RemoveFile(filepath) //请求完自动删除该文件，不需要删除可以不加
@@ -67,7 +67,7 @@ server.RespDownload(c, "test.csv", data)
 
 ```
 import (
-    "gitlabee.4dogs.cn/common/server"
+    "github.com/YaooGo/common/server"
 )
 
 var student = Student{

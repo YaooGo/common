@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"github.com/Shopify/sarama"
+	"github.com/YaooGo/common/config"
 	log "github.com/sirupsen/logrus"
-	"gitlabee.4dogs.cn/common/config"
 	"strings"
 	"sync"
 	"time"
@@ -72,12 +72,12 @@ func initializeKafkaClient(hosts string) KafkaProduct {
 	config.Producer.Return.Errors = true    //RequiredAcks不能是NoResponse
 	asyncProducer, err := sarama.NewAsyncProducer(brokerList, config)
 	if err != nil {
-		log.Println("kafka connect error:%v", err.Error())
+		log.Printf("kafka connect error:%v", err.Error())
 	}
 	resutl.asyncProducer = asyncProducer
 	syncProducer, err := sarama.NewSyncProducer(brokerList, config)
 	if err != nil {
-		log.Println("kafka connect error:%v", err.Error())
+		log.Printf("kafka connect error:%v", err.Error())
 	}
 	resutl.syncProcuder = syncProducer
 	return resutl

@@ -29,7 +29,7 @@
 > 在main函数中添加初始化语句
 
 ```
-import 	"gitlabee.4dogs.cn/common/redis"
+import 	"github.com/YaooGo/common/redis"
 
 func main() {
     ......
@@ -50,7 +50,7 @@ func main() {
 > 使用示例如下：
 
 ```
-import 	"gitlabee.4dogs.cn/common/redis"
+import 	"github.com/YaooGo/common/redis"
 func main() {
     ......
     redis.SetupByParam([]string{"redis://:@127.0.0.1:6379/0?dial_timeout=3&read_timeout=6s&max_retries=2"},"default")
@@ -90,7 +90,7 @@ func main() {
 ### 1.新增string类型
 
 ```
-import 	"gitlabee.4dogs.cn/common/redis"
+import 	"github.com/YaooGo/common/redis"
 
 type Redis struct{}
 //向default（默认）数据库实例中新增数据
