@@ -1,0 +1,24 @@
+{
+  "host": "127.0.0.1",
+  "port": "8080",
+  "mysql": [
+    {
+      "name": "default",
+      "master": "root:123456@tcp(192.168.0.190:3306)/smartdefense?charset=utf8mb4&parseTime=True&loc=Local",
+      "slaves": [
+        "root:123456@tcp(192.168.0.190:3306)/smartdefense?charset=utf8mb4&parseTime=True&loc=Local"
+      ]
+    }
+  ],
+  "redis": {
+    "default": "redis://:CM$ecThreat%232015@192.168.0.187:6379/0?dial_timeout=3&read_timeout=6s&max_retries=2"
+  },
+  "logfile": {
+    "path": "./log",
+    "name": "log",
+    "maxage": 7
+  },
+  "nsq": {
+    "nsqd": ["http://127.0.0.1:4151"]
+  }
+}
