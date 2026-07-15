@@ -1,6 +1,6 @@
 module github.com/YaooGo/common/mq
 
-go 1.22
+go 1.26.0
 
 require (
 	github.com/Shopify/sarama v1.38.1

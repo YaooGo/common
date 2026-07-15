@@ -1,3 +1,5 @@
+github.com/YaooGo/common/config v0.0.1 h1:FeBBcJXPxIZ5p6qDviCXKU4FsR3/JnptUTA8I1aqHAI=
+github.com/YaooGo/common/config v0.0.1/go.mod h1:i+FDj6hcn7rhAysb9SPpKsxqMTbywFcAgcmv32iEjjU=
 github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/jonboulle/clockwork v0.5.0 h1:Hyh9A8u51kptdkR+cqRpT1EebBwTn1oK9YfGYbdFz6I=

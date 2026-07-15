@@ -53,7 +53,7 @@ func KafkaProductSetup() {
 	}
 	for k, v := range mapredisSetting {
 		kafkaProcuctClient[k] = initializeKafkaClient(v.Host)
-		log.Infof("Init kafka key:" + k + " addr:" + v.Host)
+		log.Infof("Init kafka key:%s addr:%s", k, v.Host)
 	}
 }
 

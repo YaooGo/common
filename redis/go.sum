@@ -1,3 +1,5 @@
+github.com/YaooGo/common/config v0.0.1 h1:FeBBcJXPxIZ5p6qDviCXKU4FsR3/JnptUTA8I1aqHAI=
+github.com/YaooGo/common/config v0.0.1/go.mod h1:i+FDj6hcn7rhAysb9SPpKsxqMTbywFcAgcmv32iEjjU=
 github.com/cespare/xxhash/v2 v2.1.2 h1:YRXhKfTDauu4ajMg1TPgFO5jnlC2HCbmLXMcTG5cbYE=
 github.com/cespare/xxhash/v2 v2.1.2/go.mod h1:VGX0DQ3Q6kWi7AoAeZDth3/j3BFtOZR5XLFGgcrjCOs=
 github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=
