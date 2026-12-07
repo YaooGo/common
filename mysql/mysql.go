@@ -16,8 +16,7 @@ import (
 
 var (
 	mysqlDebug  bool
-	reload      bool
-	reloadMutex sync.Mutex
+	reloadMutex sync.RWMutex
 	plugs       = make([]gorm.Plugin, 0)
 	DB          *Database
 )
@@ -66,7 +65,9 @@ func reLoadMysql(name string) {
 	dbSettings := make([]DatabaseSetting, 1)
 	if err := config.Load(name, &dbSettings); err != nil {
 		if errors.Is(err, config.ErrConfigNotFound) {
+			reloadMutex.Lock()
 			DB = new(Database)
+			reloadMutex.Unlock()
 			log.Info("deregister orm module...")
 		} else {
 			log.Info("reload mysql config failed, ignore current reload mysql operation.")
@@ -74,20 +75,20 @@ func reLoadMysql(name string) {
 		return
 	}
 
-	// just for orm.FromContext() func add lock judgement.
-	reload = true
 	initialize(dbSettings)
-	reload = false
 	log.Info("orm reloaded success.")
 }
 
 func initialize(dbSettings []DatabaseSetting) {
+	if len(dbSettings) == 0 {
+		log.Panic("mysql config is empty")
+	}
 	var err error
 	var defaultDBSetting *DatabaseSetting
 
-	for _, v := range dbSettings {
-		if v.Name == "default" {
-			defaultDBSetting = &v
+	for i := range dbSettings {
+		if dbSettings[i].Name == "default" {
+			defaultDBSetting = &dbSettings[i]
 			break
 		}
 	}
@@ -104,22 +105,35 @@ func initialize(dbSettings []DatabaseSetting) {
 	if err != nil {
 		log.Panic(fmt.Sprintf("orm open master node failed, err: %v", err))
 	}
-	dials := make([]gorm.Dialector, len(defaultDBSetting.Slaves))
+
+	maxIdleConns := defaultDBSetting.MaxIdleConns
+	maxOpenConns := defaultDBSetting.MaxOpenConns
+	if maxOpenConns == 0 {
+		maxOpenConns = 32
+	}
+	if maxIdleConns == 0 {
+		maxIdleConns = 10
+	}
+	if maxIdleConns > maxOpenConns {
+		maxIdleConns = maxOpenConns
+	}
+
+	dials := make([]gorm.Dialector, 0, len(defaultDBSetting.Slaves))
 	for _, slave := range defaultDBSetting.Slaves {
 		dials = append(dials, mysql.Open(slave))
 	}
 	plugin := dbresolver.Register(dbresolver.Config{
 		Replicas: dials,
-	})
+	}).SetMaxIdleConns(maxIdleConns).SetMaxOpenConns(maxOpenConns).SetConnMaxLifetime(time.Hour)
 
 	for _, v := range dbSettings {
-		dials := make([]gorm.Dialector, 0, len(v.Slaves))
+		slaveDials := make([]gorm.Dialector, 0, len(v.Slaves))
 		for _, slave := range v.Slaves {
-			dials = append(dials, mysql.Open(slave))
+			slaveDials = append(slaveDials, mysql.Open(slave))
 		}
 		plugin.Register(dbresolver.Config{
 			Sources:  []gorm.Dialector{mysql.Open(v.Master)},
-			Replicas: dials,
+			Replicas: slaveDials,
 		}, v.Name)
 	}
 
@@ -128,12 +142,13 @@ func initialize(dbSettings []DatabaseSetting) {
 		log.Panic(fmt.Sprintf("db use slave failed, err: %v", err))
 	}
 
-	if len(plugs) > 0 {
-		for _, plug := range plugs {
-			err = gormDB.Use(plug)
-			if err != nil {
-				log.Panic(fmt.Sprintf("db use plug:%s failed", plug.Name()))
-			}
+	reloadMutex.RLock()
+	registeredPlugs := append([]gorm.Plugin(nil), plugs...)
+	reloadMutex.RUnlock()
+	for _, plug := range registeredPlugs {
+		err = gormDB.Use(plug)
+		if err != nil {
+			log.Panic(fmt.Sprintf("db use plug:%s failed", plug.Name()))
 		}
 	}
 
@@ -142,22 +157,18 @@ func initialize(dbSettings []DatabaseSetting) {
 		log.Panic(fmt.Sprintf("get sql db failed, err: %v", err))
 	}
 
-	if defaultDBSetting.MaxIdleConns == 0 {
-		defaultDBSetting.MaxIdleConns = 60
-	}
-	if defaultDBSetting.MaxOpenConns == 0 {
-		defaultDBSetting.MaxOpenConns = 32
-	}
-
-	sqlDB.SetMaxIdleConns(defaultDBSetting.MaxIdleConns)
-	sqlDB.SetMaxOpenConns(defaultDBSetting.MaxOpenConns)
+	sqlDB.SetMaxIdleConns(maxIdleConns)
+	sqlDB.SetMaxOpenConns(maxOpenConns)
 	sqlDB.SetConnMaxLifetime(time.Hour)
 
-	DB = &Database{DB: gormDB}
+	db := &Database{DB: gormDB}
 	if mysqlDebug {
-		DB.DB = DB.DB.Debug()
+		db.DB = db.DB.Debug()
 	}
 
+	reloadMutex.Lock()
+	DB = db
+	reloadMutex.Unlock()
 }
 
 func NewContext(ctx context.Context, db *gorm.DB) context.Context {
@@ -165,29 +176,45 @@ func NewContext(ctx context.Context, db *gorm.DB) context.Context {
 }
 
 func GetDB() *gorm.DB {
+	reloadMutex.RLock()
+	defer reloadMutex.RUnlock()
+	if DB == nil {
+		return nil
+	}
 	return DB.DB
 }
 
 func FromContext(ctx context.Context, name ...string) *gorm.DB {
-	if reload {
-		reloadMutex.Lock()
-		defer reloadMutex.Unlock()
-	}
-
-	ins := DB.DB
-	if db := ctx.Value(dbKey{}); db != nil {
-		ins = db.(*gorm.DB)
-		if isTransaction(ins.Statement.ConnPool) {
-			return ins
+	var ctxDB *gorm.DB
+	if ctx != nil {
+		if db := ctx.Value(dbKey{}); db != nil {
+			if ins, ok := db.(*gorm.DB); ok && ins != nil {
+				if ins.Statement != nil && isTransaction(ins.Statement.ConnPool) {
+					return ins
+				}
+				ctxDB = ins
+			}
 		}
 	}
 
+	reloadMutex.RLock()
+	currentDB := DB
+	reloadMutex.RUnlock()
+
 	if len(name) > 0 {
-		return DB.Use(name[0])
+		if currentDB == nil {
+			return nil
+		}
+		return currentDB.Use(name[0])
 	}
 
-	return ins
-
+	if ctxDB != nil {
+		return ctxDB
+	}
+	if currentDB == nil {
+		return nil
+	}
+	return currentDB.DB
 }
 func isTransaction(connPool gorm.ConnPool) bool {
 	_, ok := connPool.(gorm.TxCommitter)
@@ -195,23 +222,25 @@ func isTransaction(connPool gorm.ConnPool) bool {
 }
 
 func (db *Database) Use(name string) *gorm.DB {
-	if reload {
-		reloadMutex.Lock()
-		defer reloadMutex.Unlock()
+	reloadMutex.RLock()
+	defer reloadMutex.RUnlock()
+	if db == nil || db.DB == nil {
+		return nil
 	}
-
 	return db.Clauses(dbresolver.Use(name))
 }
 
 func (db *Database) UseMaster() *gorm.DB {
-	if reload {
-		reloadMutex.Lock()
-		defer reloadMutex.Unlock()
+	reloadMutex.RLock()
+	defer reloadMutex.RUnlock()
+	if db == nil || db.DB == nil {
+		return nil
 	}
-
 	return db.Clauses(dbresolver.Write)
 }
 
 func RegisterPlug(plugin gorm.Plugin) {
+	reloadMutex.Lock()
+	defer reloadMutex.Unlock()
 	plugs = append(plugs, plugin)
 }

@@ -3,6 +3,10 @@ package httpclient
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
 )
 
 type Data struct {
@@ -88,4 +92,60 @@ func SendTest() error {
 	}
 	fmt.Println(resp)
 	return nil
+}
+
+func TestValueStringAndEdgeCases(t *testing.T) {
+	if got := ValueString(nil); got != "" {
+		t.Fatalf("expected empty string for nil, got %q", got)
+	}
+	if got := ValueString([]int{1, 2}); got != "" {
+		t.Fatalf("expected empty string for slice, got %q", got)
+	}
+	if got := ValueString(42); got != "42" {
+		t.Fatalf("expected 42, got %q", got)
+	}
+
+	h := NewHttpSendByHost("://bad-url")
+	if got := h.GetUrlBuild(map[string]interface{}{"a": 1}); got != "://bad-url" {
+		t.Fatalf("expected original bad url returned without panic, got %q", got)
+	}
+	if _, err := h.GetBody(nil); err == nil {
+		t.Fatal("expected error for nil response")
+	}
+	if hdr := h.GetHeader(nil); len(hdr) != 0 {
+		t.Fatalf("expected empty header map for nil response, got %v", hdr)
+	}
+}
+
+func TestHttpSendConcurrentAndNilHeader(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.Header.Get("Content-Type") == "" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer ts.Close()
+
+	h := NewHttpSendByHost(ts.URL)
+	h.SetHeader(nil)
+	h.SetBody(map[string]interface{}{"k": "v"})
+
+	var wg sync.WaitGroup
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			body, err := h.Post()
+			if err != nil {
+				t.Errorf("Post failed: %v", err)
+				return
+			}
+			if string(body) != `{"ok":true}` {
+				t.Errorf("unexpected body: %s", string(body))
+			}
+		}()
+	}
+	wg.Wait()
 }

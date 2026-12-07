@@ -21,8 +21,6 @@ var (
 
 //Connect
 func Connect(ip string) (*Elastic, error) {
-	dbMutex.Lock()
-	defer dbMutex.Unlock()
 	client, err := elastic.NewClient(
 		elastic.SetSniff(false),
 		elastic.SetURL(ip))
@@ -51,7 +49,7 @@ func Setup() {
 		log.Panic("Loading config file err:" + err.Error())
 	}
 	if _, ok := dbSettings["default"]; !ok {
-		log.Panic("redis config default is empty!")
+		log.Panic("elastic config default is empty!")
 	}
 	for name, setting := range dbSettings {
 		for _, ip := range setting {
@@ -59,13 +57,17 @@ func Setup() {
 			if err != nil { //skip if connection error
 				log.Info("config connect err skip ip:" + ip)
 				continue
-			} else {
-				ElasticMap[name] = es
-				continue
 			}
+			dbMutex.Lock()
+			ElasticMap[name] = es
+			dbMutex.Unlock()
+			break
 		}
 	}
-	if len(ElasticMap) == 0 {
+	dbMutex.RLock()
+	empty := len(ElasticMap) == 0
+	dbMutex.RUnlock()
+	if empty {
 		log.Println("no config can be es linked")
 		return
 	}
@@ -82,8 +84,8 @@ func NewClient(name ...string) (*elastic.Client, error) {
 		tmpName = name[0]
 	}
 	client, ok := ElasticMap[tmpName]
-	if !ok {
-		return nil, errors.New(" cannot be found " + name[0] + " es client")
+	if !ok || client == nil || client.Client == nil {
+		return nil, errors.New(" cannot be found " + tmpName + " es client")
 	}
 	return client.Client, nil
 }

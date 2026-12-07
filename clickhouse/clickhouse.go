@@ -2,18 +2,26 @@ package clickhouse
 
 import (
 	"database/sql"
-	log "github.com/sirupsen/logrus"
 	"github.com/YaooGo/common/config"
+	log "github.com/sirupsen/logrus"
 	"gorm.io/driver/clickhouse"
 	"gorm.io/gorm"
+	"sync"
 	"time"
 )
 
 var (
-	ckConn *gorm.DB
+	ckConn  *gorm.DB
+	ckMutex sync.RWMutex
 )
 
 func Setup() (*sql.DB, error) {
+	ckMutex.Lock()
+	defer ckMutex.Unlock()
+	return setupLocked()
+}
+
+func setupLocked() (*sql.DB, error) {
 	var dsn string
 	if err := config.Load("clickhouse", &dsn); err != nil {
 		log.Info("reload clickhouse config failed,err:" + err.Error())
@@ -46,32 +54,20 @@ func Setup() (*sql.DB, error) {
 }
 
 func NewClient() (*gorm.DB, error) {
-	var ckDB *sql.DB
-
-	if ckConn == nil {
-		if db, err := Setup(); err != nil {
-			return nil, err
-		} else {
-			ckDB = db
-		}
-	} else if db, err := ckConn.DB(); err != nil {
-		if db, err := Setup(); err != nil {
-			return nil, err
-		} else {
-			ckDB = db
-		}
-	} else {
-		ckDB = db
+	ckMutex.RLock()
+	conn := ckConn
+	ckMutex.RUnlock()
+	if conn != nil {
+		return conn, nil
 	}
 
-	if err := ckDB.Ping(); err != nil {
-		_ = ckDB.Close()
-
-		if db, err := Setup(); err != nil {
-			return nil, err
-		} else {
-			ckDB = db
-		}
+	ckMutex.Lock()
+	defer ckMutex.Unlock()
+	if ckConn != nil {
+		return ckConn, nil
+	}
+	if _, err := setupLocked(); err != nil {
+		return nil, err
 	}
 	return ckConn, nil
 }

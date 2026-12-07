@@ -4,14 +4,14 @@
   "mysql": [
     {
       "name": "default",
-      "master": "root:123456@tcp(192.168.0.190:3306)/smartdefense?charset=utf8mb4&parseTime=True&loc=Local",
+      "master": "root:your_password@tcp(127.0.0.1:3306)/smartdefense?charset=utf8mb4&parseTime=True&loc=Local",
       "slaves": [
-        "root:123456@tcp(192.168.0.190:3306)/smartdefense?charset=utf8mb4&parseTime=True&loc=Local"
+        "root:your_password@tcp(127.0.0.1:3306)/smartdefense?charset=utf8mb4&parseTime=True&loc=Local"
       ]
     }
   ],
   "redis": {
-    "default": "redis://:CM$ecThreat%232015@192.168.0.187:6379/0?dial_timeout=3&read_timeout=6s&max_retries=2"
+    "default": "redis://:your_password@127.0.0.1:6379/0?dial_timeout=3&read_timeout=6s&max_retries=2"
   },
   "logfile": {
     "path": "./log",

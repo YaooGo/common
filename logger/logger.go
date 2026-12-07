@@ -13,7 +13,7 @@ type logConfig struct {
 	Path    string `json:"path"`    //日志生成文件夹的路径
 	Name    string `json:"name"`    //文件名前缀,最终格式示例{name}.20220411.log
 	Maxage  int    `json:"maxage"`  //最大保存时间,单位天,超过会自动删除
-	Maxsize int64  `json:"maxsize"` //最大保存时间,单位天,超过会自动删除
+	Maxsize int64  `json:"maxsize"` //单个日志文件最大大小,单位MB
 }
 
 func Setup() error {
@@ -24,28 +24,36 @@ func Setup() error {
 		return err
 	}
 	// 日志文件
-	path := path.Join(logconfig.Path, logconfig.Name)
-	writer, _ := rotatelogs.New(
-		path+".%Y%m%d.log",
-		rotatelogs.WithLinkName(path), // 生成软链，指向最新日志文件
-		rotatelogs.WithMaxAge(time.Duration(logconfig.Maxage*24)*time.Hour), // 设置最大保存时间
+	logPath := path.Join(logconfig.Path, logconfig.Name)
+	writer, err := rotatelogs.New(
+		logPath+".%Y%m%d.log",
+		rotatelogs.WithLinkName(logPath),                                    // 生成软链，指向最新日志文件
+		rotatelogs.WithMaxAge(time.Duration(logconfig.Maxage)*24*time.Hour), // 设置最大保存时间
 		rotatelogs.WithRotationTime(24*time.Hour),                           // 设置日志切割时间间隔
 		rotatelogs.WithRotationSize(1024*1024*logconfig.Maxsize),
 	)
+	if err != nil {
+		fmt.Println("Init rotatelogs err:" + err.Error())
+		return err
+	}
 	log.SetOutput(writer)
 	log.SetFormatter(&log.JSONFormatter{})
 	return nil
 }
 
 func SetupByParam(paths, name string, maxage int, maxsize int64) {
-	path := path.Join(paths, name)
-	writer, _ := rotatelogs.New(
-		path+".%Y%m%d.log",
-		rotatelogs.WithLinkName(path),                             // 生成软链，指向最新日志文件
-		rotatelogs.WithMaxAge(time.Duration(maxage*24)*time.Hour), // 设置最大保存时间
-		rotatelogs.WithRotationTime(24*time.Hour),                 // 设置日志切割时间间隔
+	logPath := path.Join(paths, name)
+	writer, err := rotatelogs.New(
+		logPath+".%Y%m%d.log",
+		rotatelogs.WithLinkName(logPath),                             // 生成软链，指向最新日志文件
+		rotatelogs.WithMaxAge(time.Duration(maxage)*24*time.Hour),    // 设置最大保存时间
+		rotatelogs.WithRotationTime(24*time.Hour),                    // 设置日志切割时间间隔
 		rotatelogs.WithRotationSize(1024*1024*maxsize),
 	)
+	if err != nil {
+		fmt.Println("Init rotatelogs err:" + err.Error())
+		return
+	}
 	log.SetOutput(writer)
 	log.SetFormatter(&log.JSONFormatter{})
 }

@@ -148,8 +148,8 @@ fmt.print(allConfig)
     }
   ],
   "redis": {
-    "default": "redis://:CM$ecThreat%232015@192.168.0.187:6379/0?dial_timeout=3&read_timeout=6s&max_retries=2",
-    "cluster": ["redis://:CM$ecThreat%232015@192.168.0.187:6379/0?dial_timeout=3&read_timeout=6s&max_retries=2"]
+    "default": "redis://:your_password@127.0.0.1:6379/0?dial_timeout=3&read_timeout=6s&max_retries=2",
+    "cluster": ["redis://:your_password@127.0.0.1:6379/0?dial_timeout=3&read_timeout=6s&max_retries=2"]
   },
   "logfile": {
     "path": "../../log",

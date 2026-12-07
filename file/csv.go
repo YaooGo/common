@@ -6,6 +6,7 @@ import (
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"io"
 	"os"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -38,6 +39,7 @@ func CreateCSV(path string) (*File, error) {
 	if create {
 		_, err = f.WriteString("\xEF\xBB\xBF")
 		if err != nil {
+			_ = f.Close()
 			return nil, err
 		}
 	}
@@ -57,13 +59,15 @@ func OpenCSV(path string) (*File, error) {
 
 // Close should be called when you finish csv reading or writing.
 func (f *File) Close() error {
+	var flushErr error
 	if f.w != nil {
-		err := f.Flush()
-		if err != nil {
-			return err
-		}
+		flushErr = f.Flush()
 	}
-	return f.osf.Close()
+	closeErr := f.osf.Close()
+	if flushErr != nil {
+		return flushErr
+	}
+	return closeErr
 }
 
 // Write write one line record to the cache.
@@ -90,7 +94,7 @@ func (f *File) Flush() error {
 		return ErrWriteToReader
 	}
 	f.w.Flush()
-	return nil
+	return f.w.Error()
 }
 
 // Read next record line.
@@ -154,15 +158,20 @@ func CreateCsv(data [][]string, filepath string) error {
 
 // convert GBK to utf8
 func DealCellData(row [][]string) [][]string {
+	if len(row) > 0 && len(row[0]) > 0 {
+		row[0][0] = strings.TrimPrefix(row[0][0], "\xEF\xBB\xBF")
+	}
 	for i := 0; i < len(row); i++ {
-		var resrow []string
+		resrow := make([]string, 0, len(row[i]))
 		for _, v := range row[i] {
-			if !utf8.Valid([]byte(v)) {
-				data, _ := simplifiedchinese.GBK.NewDecoder().Bytes([]byte(v))
-				resrow = append(resrow, string(data))
-			} else {
-				resrow = append(resrow, v)
+			if !utf8.ValidString(v) {
+				data, err := simplifiedchinese.GBK.NewDecoder().Bytes([]byte(v))
+				if err == nil {
+					resrow = append(resrow, string(data))
+					continue
+				}
 			}
+			resrow = append(resrow, v)
 		}
 		row[i] = resrow
 	}

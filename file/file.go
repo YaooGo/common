@@ -1,7 +1,7 @@
 package file
 
 import (
-	"io"
+	"errors"
 	"math/rand"
 	"os"
 	"strconv"
@@ -16,38 +16,21 @@ func ReadFile(path string) ([]byte, error) {
 
 //写入二进制到文件
 func WriteFile(fileName string, strTest []byte) error {
-	var f *os.File
-	var err error
-	if CheckFileExist(fileName) { //文件存在
-		f, err = os.OpenFile(fileName, os.O_APPEND, 0666) //打开文件
-		if err != nil {
-			return err
-		}
-	} else { //文件不存在
-		f, err = os.Create(fileName) //创建文件
-		if err != nil {
-			return err
-		}
+	f, err := os.OpenFile(fileName, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0666)
+	if err != nil {
+		return err
 	}
-	defer f.Close()
-	//将文件写进去
-	_, err1 := io.WriteString(f, string(strTest))
-	if err1 != nil {
-		return err1
+	if _, err = f.Write(strTest); err != nil {
+		_ = f.Close()
+		return err
 	}
-	return nil
+	return f.Close()
 }
 
 //验证文件（目录）是否存在
 func CheckFileExist(fileName string) bool {
 	_, err := os.Stat(fileName)
-	if err != nil {
-		if os.IsExist(err) {
-			return true
-		}
-		return false
-	}
-	return true
+	return err == nil || !errors.Is(err, os.ErrNotExist)
 }
 
 // 判断所给路径是否为文件夹
@@ -61,7 +44,11 @@ func IsDir(path string) bool {
 
 // 判断所给路径是否为文件
 func IsFile(path string) bool {
-	return !IsDir(path)
+	s, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	return !s.IsDir()
 }
 
 //调用os.MkdirAll递归创建文件夹
@@ -87,12 +74,13 @@ func GetFileTmpName(preString string, rand int) string {
 }
 
 func GetRandomString(n int) string {
-	rand.Seed(time.Now().UnixNano())
-	str := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-	bytes := []byte(str)
-	var result []byte
+	if n <= 0 {
+		return ""
+	}
+	const str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	result := make([]byte, n)
 	for i := 0; i < n; i++ {
-		result = append(result, bytes[rand.Intn(len(bytes))])
+		result[i] = str[rand.Intn(len(str))]
 	}
 	return string(result)
 }
