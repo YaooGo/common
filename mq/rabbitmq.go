@@ -1,10 +1,10 @@
 package mq
 
 import (
+	"errors"
 	"github.com/YaooGo/common/config"
 	"github.com/streadway/amqp"
 	"log"
-	"reflect"
 	"sync"
 	"time"
 )
@@ -12,6 +12,8 @@ import (
 type RabbitMQ struct {
 	Conn    *amqp.Connection
 	Channel *amqp.Channel
+	appID   string
+	pubMu   sync.Mutex
 }
 
 type RabbitmqSettings struct {
@@ -24,137 +26,168 @@ var (
 	dbsMutex sync.RWMutex
 )
 
-func RabbitMQSetup() {
-	dbsMutex.Lock()
-	defer dbsMutex.Unlock()
-
-	var mapredisSetting RabbitmqSettings
-	if err := config.Load("rabbitmq", &mapredisSetting); err != nil {
-		log.Panic("rabbitmq load config failed")
+func dialRabbitMQ() (*amqp.Connection, *amqp.Channel, string, error) {
+	var setting RabbitmqSettings
+	if err := config.Load("rabbitmq", &setting); err != nil {
+		return nil, nil, "", errors.New("rabbitmq load config failed: " + err.Error())
 	}
-	conn, err := amqp.Dial(mapredisSetting.Url)
+	conn, err := amqp.Dial(setting.Url)
 	if err != nil {
-		log.Println("dial RabbitMQ fail")
-		panic(err)
+		return nil, nil, "", err
 	}
 	ch, err := conn.Channel()
 	if err != nil {
-		log.Println("conn RabbitMQ channel fail")
+		_ = conn.Close()
+		return nil, nil, "", err
+	}
+	return conn, ch, setting.Appid, nil
+}
+
+func RabbitMQSetup() {
+	conn, ch, appID, err := dialRabbitMQ()
+	if err != nil {
+		log.Println("init RabbitMQ fail:", err)
 		panic(err)
 	}
+	dbsMutex.Lock()
+	defer dbsMutex.Unlock()
 	rabbitMQ.Conn = conn
 	rabbitMQ.Channel = ch
+	rabbitMQ.appID = appID
 }
 
 func NewRabbitMQ() *RabbitMQ {
-	if rabbitMQ.Channel != nil {
+	dbsMutex.RLock()
+	ready := rabbitMQ.Channel != nil
+	dbsMutex.RUnlock()
+	if ready {
 		return &rabbitMQ
-	} else {
-		RabbitMQSetup()
 	}
+	RabbitMQSetup()
 	return &rabbitMQ
 }
 
 func (mq *RabbitMQ) Close() error {
+	dbsMutex.Lock()
+	defer dbsMutex.Unlock()
+	var firstErr error
 	// 关闭 RabbitMQ 连接和通道
 	if mq.Channel != nil {
-		err := mq.Channel.Close()
-		if err != nil {
-			return err
+		if err := mq.Channel.Close(); err != nil && firstErr == nil {
+			firstErr = err
 		}
+		mq.Channel = nil
 	}
 	if mq.Conn != nil {
-		err := mq.Conn.Close()
-		if err != nil {
-			return err
+		if err := mq.Conn.Close(); err != nil && firstErr == nil {
+			firstErr = err
 		}
+		mq.Conn = nil
 	}
-	return nil
-}
-
-// 0表示channel未关闭，1表示channel已关闭
-func checkRabbitClosed(ch amqp.Channel) int64 {
-	d := reflect.ValueOf(ch)
-	i := d.FieldByName("closed").Int()
-	return i
+	return firstErr
 }
 
 type ConsumerCallback func(data *amqp.Delivery)
 
 func (r *RabbitMQ) RabbitmqTopicConsumer(exchangeName, queueName, routingKeyName string, callback ConsumerCallback) error {
-	err := r.Channel.ExchangeDeclare(
-		exchangeName,       // exchange
-		amqp.ExchangeTopic, // type
-		false,              // durable
-		false,              // autoDelete
-		false,              // internal
-		false,              // noWait
-		nil,                // args
-	)
-	if err != nil {
-		return err
-	}
-	// 声明队列，没有则创建
-	// 队列名称、是否持久化、所有消费者与队列断开时是否自动删除队列、是否独享(不同连接的channel能否使用该队列)
-	_, err = r.Channel.QueueDeclare( // 返回的队列对象内部记录了队列的一些信息，这里没什么用
-		queueName, // 队列名
-		false,     // 是否持久化
-		false,     // 是否自动删除(前提是至少有一个消费者连接到这个队列，之后所有与这个队列连接的消费者都断开时，才会自动删除。注意：生产者客户端创建这个队列，或者没有消费者客户端与这个队列连接时，都不会自动删除这个队列)
-		false,     // 是否为排他队列（排他的队列仅对“首次”声明的conn可见[一个conn中的其他channel也能访问该队列]，conn结束后队列删除）
-		false,     // 是否阻塞
-		nil,       // 额外属性
-	)
-	if err != nil {
-		return err
-	}
-	err = r.Channel.QueueBind(
-		queueName,      // queue name
-		routingKeyName, // routing key
-		exchangeName,   // exchange
-		false,          // no-wait
-		nil,
-	)
-	// 队列名称、consumer、auto-ack、是否独享
-	// deliveries是一个管道，有消息到队列，就会消费，消费者的消息只需要从deliveries这个管道获取
-	deliveries, err := r.Channel.Consume(
-		queueName, // 队列名
-		"",        // 消费者名，用来区分多个消费者，以实现公平分发或均等分发策略
-		false,     // 是否自动应答
-		false,     // 是否排他
-		false,     // 是否接收只同一个连接中的消息，若为true，则只能接收别的conn中发送的消息
-		true,      // 队列消费是否阻塞
-		nil,       // 额外属性
-	)
-	if err != nil {
-		return err
-	}
-	// 阻塞住
 	for {
-		select {
-		case message := <-deliveries:
-			closed := checkRabbitClosed(*r.Channel)
-			if closed == 1 { // channel 已关闭，重连一下
-				RabbitMQSetup()
-			} else {
-				callback(&message)
+		dbsMutex.RLock()
+		ch := r.Channel
+		dbsMutex.RUnlock()
+		if ch == nil {
+			return errors.New("rabbitmq channel is not initialized")
+		}
+
+		err := ch.ExchangeDeclare(
+			exchangeName,       // exchange
+			amqp.ExchangeTopic, // type
+			false,              // durable
+			false,              // autoDelete
+			false,              // internal
+			false,              // noWait
+			nil,                // args
+		)
+		if err != nil {
+			return err
+		}
+		// 声明队列，没有则创建
+		_, err = ch.QueueDeclare(
+			queueName, // 队列名
+			false,     // 是否持久化
+			false,     // 是否自动删除
+			false,     // 是否为排他队列
+			false,     // 是否阻塞
+			nil,       // 额外属性
+		)
+		if err != nil {
+			return err
+		}
+		err = ch.QueueBind(
+			queueName,      // queue name
+			routingKeyName, // routing key
+			exchangeName,   // exchange
+			false,          // no-wait
+			nil,
+		)
+		if err != nil {
+			return err
+		}
+		deliveries, err := ch.Consume(
+			queueName, // 队列名
+			"",        // 消费者名
+			false,     // 是否自动应答
+			false,     // 是否排他
+			false,     // no-local
+			true,      // no-wait
+			nil,       // 额外属性
+		)
+		if err != nil {
+			return err
+		}
+
+		for message := range deliveries {
+			msg := message
+			callback(&msg)
+		}
+
+		// deliveries 关闭，说明 channel/conn 已断开，尝试重连并重新消费
+		log.Println("rabbitmq deliveries channel closed, attempting to reconnect...")
+		for {
+			time.Sleep(2 * time.Second)
+			conn, newCh, appID, dialErr := dialRabbitMQ()
+			if dialErr != nil {
+				log.Println("rabbitmq reconnect failed:", dialErr)
+				continue
 			}
+			dbsMutex.Lock()
+			r.Conn = conn
+			r.Channel = newCh
+			r.appID = appID
+			dbsMutex.Unlock()
+			log.Println("rabbitmq reconnected successfully")
+			break
 		}
 	}
 }
 
 func (r *RabbitMQ) RabbitmqTopicProducer(exChangeName, routingKeyName, correlationId, replyTo, msgBody string) error {
-	var mapredisSetting RabbitmqSettings
-	if err := config.Load("rabbitmq", &mapredisSetting); err != nil {
-		log.Panic("rabbitmq load config failed")
+	dbsMutex.RLock()
+	ch := r.Channel
+	appID := r.appID
+	dbsMutex.RUnlock()
+	if ch == nil {
+		return errors.New("rabbitmq channel is not initialized")
 	}
-	err := r.Channel.Publish(
+	r.pubMu.Lock()
+	defer r.pubMu.Unlock()
+	err := ch.Publish(
 		exChangeName,   // 交换器名
 		routingKeyName, // routing key
-		false,          // 是否返回消息(匹配队列)，如果为true, 会根据binding规则匹配queue，如未匹配queue，则把发送的消息返回给发送者
-		false,          // 是否返回消息(匹配消费者)，如果为true, 消息发送到queue后发现没有绑定消费者，则把发送的消息返回给发送者
-		amqp.Publishing{ // 发送的消息，固定有消息体和一些额外的消息头，包中提供了封装对象
+		false,          // mandatory
+		false,          // immediate
+		amqp.Publishing{
 			Body:          []byte(msgBody), // 消息内容
-			AppId:         mapredisSetting.Appid,
+			AppId:         appID,
 			Timestamp:     time.Now(),
 			Type:          "request",
 			CorrelationId: correlationId,

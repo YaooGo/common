@@ -74,9 +74,12 @@ func RespDownload(c *gin.Context, filename string, data []byte) {
 }
 
 func BindStruct(src, dst interface{}) error {
+	if src == nil || dst == nil {
+		return errors.New("copy struct invalid arguments")
+	}
 	srcValue := reflect.ValueOf(src)
 	dstValue := reflect.ValueOf(dst)
-	if srcValue.Kind() != reflect.Struct || dstValue.Kind() != reflect.Ptr || dstValue.Elem().Kind() != reflect.Struct {
+	if srcValue.Kind() != reflect.Struct || dstValue.Kind() != reflect.Ptr || dstValue.IsNil() || dstValue.Elem().Kind() != reflect.Struct {
 		return errors.New("copy struct invalid arguments")
 	}
 	bindStructRecursive(srcValue, dstValue.Elem())
@@ -87,12 +90,15 @@ func bindStructRecursive(srcValue, dstValue reflect.Value) {
 	for i := 0; i < srcValue.NumField(); i++ {
 		srcField := srcValue.Field(i)
 		dstField := dstValue.FieldByName(srcValue.Type().Field(i).Name)
-		if dstField.IsValid() && dstField.CanSet() {
-			if srcField.Kind() == reflect.Struct {
-				bindStructRecursive(srcField, dstField)
-			} else {
-				dstField.Set(srcField)
-			}
+		if !dstField.IsValid() || !dstField.CanSet() {
+			continue
+		}
+		if srcField.Type().AssignableTo(dstField.Type()) {
+			dstField.Set(srcField)
+			continue
+		}
+		if srcField.Kind() == reflect.Struct && dstField.Kind() == reflect.Struct {
+			bindStructRecursive(srcField, dstField)
 		}
 	}
 }

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"github.com/YaooGo/common/config"
 	"io"
-	"io/ioutil"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -22,6 +21,15 @@ var (
 	PUT_METHOD    = "PUT"
 	SENDTYPE_FROM = "from"
 	SENDTYPE_JSON = "json"
+
+	defaultTransport = &http.Transport{
+		MaxIdleConns:        100,
+		MaxIdleConnsPerHost: 20,
+		IdleConnTimeout:     90 * time.Second,
+		TLSClientConfig: &tls.Config{
+			InsecureSkipVerify: true,
+		},
+	}
 )
 
 type HttpSend struct {
@@ -99,7 +107,12 @@ func (h *HttpSend) Put() ([]byte, error) {
 	return h.GetBody(resp)
 }
 func (h *HttpSend) GetUrlBuild(data map[string]interface{}) string {
-	u, _ := url.Parse(h.Link)
+	h.Lock()
+	defer h.Unlock()
+	u, err := url.Parse(h.Link)
+	if err != nil {
+		return h.Link
+	}
 	q := u.Query()
 	for k, v := range data {
 		switch v := v.(type) {
@@ -133,82 +146,74 @@ func (h *HttpSend) GetUrlBuild(data map[string]interface{}) string {
 }
 
 func ValueString(v interface{}) string {
+	if v == nil {
+		return ""
+	}
 	valueOf := reflect.ValueOf(v)
-	if valueOf.Kind() == reflect.Map || valueOf.Kind() == reflect.Slice {
+	if !valueOf.IsValid() || valueOf.Kind() == reflect.Map || valueOf.Kind() == reflect.Slice {
 		return ""
 	}
 	return fmt.Sprint(valueOf.Interface())
 }
 
 func (h *HttpSend) Send(method string) (*http.Response, error) {
-	var (
-		req       *http.Request
-		resp      *http.Response
-		client    http.Client
-		send_data string
-		err       error
-	)
-	if len(h.Body) > 0 {
-		if strings.ToLower(h.SendType) == SENDTYPE_JSON {
-			send_body, json_err := json.Marshal(h.Body)
-			if json_err != nil {
-				return nil, json_err
+	h.RLock()
+	link := h.Link
+	sendType := strings.ToLower(h.SendType)
+	timeout := h.Timeout
+	body := h.Body
+	headers := make(map[string]interface{}, len(h.Header))
+	for k, v := range h.Header {
+		headers[k] = v
+	}
+	h.RUnlock()
+
+	var sendData string
+	if len(body) > 0 {
+		if sendType == SENDTYPE_JSON {
+			sendBody, jsonErr := json.Marshal(body)
+			if jsonErr != nil {
+				return nil, jsonErr
 			}
-			send_data = string(send_body)
+			sendData = string(sendBody)
 		} else {
-			send_body := http.Request{}
-			send_body.ParseForm()
-			for k, v := range h.Body {
+			formValues := url.Values{}
+			for k, v := range body {
 				switch v := v.(type) {
 				case []int:
 					for _, vv := range v {
-						send_body.Form.Add(k, ValueString(vv))
+						formValues.Add(k, ValueString(vv))
 					}
 				case []string:
 					for _, vv := range v {
-						send_body.Form.Add(k, vv)
+						formValues.Add(k, vv)
 					}
 				case []int64:
 					for _, vv := range v {
-						send_body.Form.Add(k, ValueString(vv))
+						formValues.Add(k, ValueString(vv))
 					}
 				case []float64:
 					for _, vv := range v {
-						send_body.Form.Add(k, ValueString(vv))
+						formValues.Add(k, ValueString(vv))
 					}
 				case []interface{}:
 					for _, vv := range v {
-						send_body.Form.Add(k, ValueString(vv))
+						formValues.Add(k, ValueString(vv))
 					}
 				default:
-					send_body.Form.Add(k, ValueString(v))
+					formValues.Add(k, ValueString(v))
 				}
 			}
-			send_data = send_body.Form.Encode()
+			sendData = formValues.Encode()
 		}
 	}
-	//忽略https的证书
-	client.Transport = &http.Transport{
-		TLSClientConfig: &tls.Config{
-			InsecureSkipVerify: true,
-			MinVersion:         1,
-		},
-	}
-	req, err = http.NewRequest(method, h.Link, strings.NewReader(send_data))
+
+	req, err := http.NewRequest(method, link, strings.NewReader(sendData))
 	if err != nil {
 		return nil, err
 	}
 
-	//设置默认header-Content-Type
-	if method == POST_METHOD || method == PUT_METHOD {
-		if h.Header["Content-Type"] == nil && strings.ToLower(h.SendType) == SENDTYPE_JSON {
-			h.Header["Content-Type"] = "application/json; charset=utf-8"
-		} else if h.Header["Content-Type"] == nil && strings.ToLower(h.SendType) == SENDTYPE_FROM {
-			h.Header["Content-Type"] = "application/x-www-form-urlencoded"
-		}
-	}
-
-	for k, v := range h.Header {
+	for k, v := range headers {
 		if strings.ToLower(k) == "host" {
 			req.Host = ValueString(v)
 		} else {
@@ -238,27 +243,46 @@ func (h *HttpSend) Send(method string) (*http.Response, error) {
 			}
 		}
 	}
-	client.Timeout = time.Duration(h.Timeout) * time.Second
-	resp, err = client.Do(req)
-	return resp, err
+
+	//设置默认header-Content-Type
+	if method == POST_METHOD || method == PUT_METHOD {
+		if req.Header.Get("Content-Type") == "" {
+			if sendType == SENDTYPE_JSON {
+				req.Header.Set("Content-Type", "application/json; charset=utf-8")
+			} else if sendType == SENDTYPE_FROM {
+				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			}
+		}
+	}
+
+	client := http.Client{
+		Transport: defaultTransport,
+		Timeout:   time.Duration(timeout) * time.Second,
+	}
+	return client.Do(req)
 }
 
 func (h *HttpSend) GetBody(resp *http.Response) ([]byte, error) {
+	if resp == nil || resp.Body == nil {
+		return nil, errors.New("empty http response")
+	}
 	defer resp.Body.Close()
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		io.Copy(ioutil.Discard, resp.Body)
-		return nil, errors.New(fmt.Sprintf("error httpclient code :%d", resp.StatusCode))
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return nil, fmt.Errorf("error httpclient code :%d", resp.StatusCode)
 	}
-	return ioutil.ReadAll(resp.Body)
+	return io.ReadAll(resp.Body)
 }
 
 func (h *HttpSend) GetHeader(resp *http.Response) map[string]string {
+	if resp == nil {
+		return map[string]string{}
+	}
 	var result = make(map[string]string, len(resp.Header))
-	if len(resp.Header) > 0 {
-		for k, v := range resp.Header {
+	for k, v := range resp.Header {
+		if len(v) > 0 {
 			result[k] = v[0]
 		}
 	}
 	return result
-
 }
