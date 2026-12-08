@@ -1,6 +1,7 @@
 package mq
 
 import (
+	"errors"
 	"github.com/Shopify/sarama"
 	"github.com/Shopify/sarama/mocks"
 	"strings"
@@ -97,5 +98,66 @@ func TestRabbitMQUninitializedChannelSafe(t *testing.T) {
 	}
 	if err := r.RabbitmqTopicConsumer("ex", "q", "rk", nil); err == nil {
 		t.Fatal("expected error for uninitialized rabbitmq channel")
+	}
+}
+
+func TestProducerAndConsumerTimeoutsAndRetry(t *testing.T) {
+	cfg := newProducerConfig("2.8.0", false)
+	if cfg.Net.DialTimeout != 5*time.Second || cfg.Net.ReadTimeout != 10*time.Second || cfg.Net.WriteTimeout != 10*time.Second {
+		t.Fatalf("unexpected net timeouts: dial=%v read=%v write=%v", cfg.Net.DialTimeout, cfg.Net.ReadTimeout, cfg.Net.WriteTimeout)
+	}
+	if cfg.Producer.RequiredAcks != sarama.WaitForLocal || cfg.Producer.Retry.Max != 3 {
+		t.Fatalf("unexpected producer reliability settings: acks=%v retry=%d", cfg.Producer.RequiredAcks, cfg.Producer.Retry.Max)
+	}
+
+	cCfg := newConsumerConfig(sarama.V2_8_0_0)
+	if !cCfg.Consumer.Return.Errors || cCfg.Net.DialTimeout != 5*time.Second || len(cCfg.Consumer.Group.Rebalance.GroupStrategies) != 1 {
+		t.Fatalf("unexpected consumer config: returnErr=%v dial=%v strategies=%v", cCfg.Consumer.Return.Errors, cCfg.Net.DialTimeout, cCfg.Consumer.Group.Rebalance.GroupStrategies)
+	}
+}
+
+func TestEnqueuePushTimeoutAndCloseUnblock(t *testing.T) {
+	kp := &KafkaProduct{
+		pushTimeout: 30 * time.Millisecond,
+	}
+	fullCh := make(chan *sarama.ProducerMessage) // unbuffered, no receiver -> always blocked
+	closeCh := make(chan struct{})
+
+	start := time.Now()
+	err := kp.enqueuePush(fullCh, closeCh, &sarama.ProducerMessage{Topic: "t"})
+	if !errors.Is(err, ErrKafkaPushTimeout) {
+		t.Fatalf("expected ErrKafkaPushTimeout, got %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("enqueuePush took too long to timeout: %v", elapsed)
+	}
+
+	// Closing closeCh should unblock immediately
+	kp.pushTimeout = 5 * time.Second
+	close(closeCh)
+	start = time.Now()
+	err = kp.enqueuePush(fullCh, closeCh, &sarama.ProducerMessage{Topic: "t"})
+	if err == nil {
+		t.Fatal("expected error when closeCh is closed")
+	}
+	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+		t.Fatalf("enqueuePush did not unblock quickly on close: %v", elapsed)
+	}
+}
+
+func TestCloseAllKafka(t *testing.T) {
+	syncMock := mocks.NewSyncProducer(t, nil)
+	dbMutex.Lock()
+	kafkaProcuctClient["default"] = &KafkaProduct{
+		syncProcuder: syncMock,
+		closeCh:      make(chan struct{}),
+	}
+	dbMutex.Unlock()
+
+	if err := CloseAllKafka(); err != nil {
+		t.Fatalf("CloseAllKafka failed: %v", err)
+	}
+	if _, err := NewKafkaProduct(); err == nil {
+		t.Fatal("expected error after CloseAllKafka")
 	}
 }

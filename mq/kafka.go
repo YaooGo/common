@@ -14,6 +14,14 @@ import (
 var (
 	kafkaProcuctClient = make(map[string]*KafkaProduct, 0)
 	dbMutex            sync.RWMutex
+
+	ErrKafkaPushTimeout = errors.New("kafka async push timeout: buffer full or broker unavailable")
+	ErrKafkaSendTimeout = errors.New("kafka async send timeout")
+)
+
+const (
+	defaultAsyncPushTimeout = 5 * time.Second
+	defaultAsyncSendTimeout = 30 * time.Second
 )
 
 type Settings struct {
@@ -29,9 +37,14 @@ type KafkaProduct struct {
 	syncProcuder  sarama.SyncProducer
 	asyncMu       sync.Mutex
 
-	pushMu       sync.Mutex
+	pushTimeout time.Duration
+	sendTimeout time.Duration
+
+	pushMu       sync.RWMutex
 	pushProducer sarama.AsyncProducer
 	pushDone     chan struct{}
+	closeCh      chan struct{}
+	pushWG       sync.WaitGroup
 	closed       bool
 }
 
@@ -51,22 +64,55 @@ func NewKafkaProduct(name ...string) (*KafkaProduct, error) {
 	return productclient, nil
 }
 
-// 初始化生产者
+// 初始化生产者（保持向后兼容，配置缺失时 panic）
 func KafkaProductSetup() {
+	if err := KafkaProductSetupWithError(); err != nil {
+		log.Panic(err.Error())
+	}
+}
+
+// KafkaProductSetupWithError 初始化生产者并返回错误，避免直接 panic 导致进程退出
+func KafkaProductSetupWithError() error {
 	var mapredisSetting = make(map[string]Settings, 0)
 	if err := config.Load("kafka", &mapredisSetting); err != nil {
-		log.Panic("kafka load config failed")
+		return errors.New("kafka load config failed: " + err.Error())
 	}
 	if _, ok := mapredisSetting["default"]; !ok {
-		log.Panic("kafka config default is empty!")
+		return errors.New("kafka config default is empty!")
 	}
 	for k, v := range mapredisSetting {
 		client := initializeKafkaClient(v.Host, v.Version)
 		dbMutex.Lock()
+		oldClient := kafkaProcuctClient[k]
 		kafkaProcuctClient[k] = client
 		dbMutex.Unlock()
+		if oldClient != nil {
+			_ = oldClient.Close()
+		}
 		log.Infof("Init kafka key:%s addr:%s", k, v.Host)
 	}
+	return nil
+}
+
+// CloseAllKafka 优雅关闭并刷出所有已初始化的 Kafka 生产者
+func CloseAllKafka() error {
+	dbMutex.Lock()
+	clients := make([]*KafkaProduct, 0, len(kafkaProcuctClient))
+	for k, c := range kafkaProcuctClient {
+		if c != nil {
+			clients = append(clients, c)
+		}
+		delete(kafkaProcuctClient, k)
+	}
+	dbMutex.Unlock()
+
+	var firstErr error
+	for _, c := range clients {
+		if err := c.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 func newProducerConfig(version string, batchedAsync bool) *sarama.Config {
@@ -78,6 +124,18 @@ func newProducerConfig(version string, batchedAsync bool) *sarama.Config {
 			log.Warnf("kafka parse version %q failed, fallback to default: %v", version, err)
 		}
 	}
+	// 收紧网络超时，避免 Broker 故障导致业务协程长时间卡死
+	saramaCfg.Net.DialTimeout = 5 * time.Second
+	saramaCfg.Net.ReadTimeout = 10 * time.Second
+	saramaCfg.Net.WriteTimeout = 10 * time.Second
+	saramaCfg.Metadata.Retry.Max = 3
+	saramaCfg.Metadata.Retry.Backoff = 250 * time.Millisecond
+	saramaCfg.Metadata.RefreshFrequency = 5 * time.Minute
+
+	saramaCfg.Producer.RequiredAcks = sarama.WaitForLocal
+	saramaCfg.Producer.Timeout = 10 * time.Second
+	saramaCfg.Producer.Retry.Max = 3
+	saramaCfg.Producer.Retry.Backoff = 200 * time.Millisecond
 	saramaCfg.Producer.Compression = sarama.CompressionLZ4
 	saramaCfg.ChannelBufferSize = 2048
 	saramaCfg.Producer.Return.Errors = true
@@ -96,8 +154,11 @@ func newProducerConfig(version string, batchedAsync bool) *sarama.Config {
 func initializeKafkaClient(hosts, version string) *KafkaProduct {
 	brokerList := strings.Split(hosts, ",")
 	result := &KafkaProduct{
-		brokers: brokerList,
-		version: version,
+		brokers:     brokerList,
+		version:     version,
+		pushTimeout: defaultAsyncPushTimeout,
+		sendTimeout: defaultAsyncSendTimeout,
+		closeCh:     make(chan struct{}),
 	}
 	saramaCfg := newProducerConfig(version, false)
 	baseClient, err := sarama.NewClient(brokerList, saramaCfg)
@@ -121,22 +182,39 @@ func initializeKafkaClient(hosts, version string) *KafkaProduct {
 	return result
 }
 
-func (kc *KafkaProduct) getOrInitPushProducer() (sarama.AsyncProducer, error) {
+func (kc *KafkaProduct) getOrInitPushProducer() (sarama.AsyncProducer, chan struct{}, error) {
+	kc.pushMu.RLock()
+	if kc.closed {
+		kc.pushMu.RUnlock()
+		return nil, nil, errors.New("kafka producer is closed")
+	}
+	if kc.pushProducer != nil {
+		p, ch := kc.pushProducer, kc.closeCh
+		kc.pushWG.Add(1)
+		kc.pushMu.RUnlock()
+		return p, ch, nil
+	}
+	kc.pushMu.RUnlock()
+
 	kc.pushMu.Lock()
 	defer kc.pushMu.Unlock()
 	if kc.closed {
-		return nil, errors.New("kafka producer is closed")
+		return nil, nil, errors.New("kafka producer is closed")
+	}
+	if kc.closeCh == nil {
+		kc.closeCh = make(chan struct{})
 	}
 	if kc.pushProducer != nil {
-		return kc.pushProducer, nil
+		kc.pushWG.Add(1)
+		return kc.pushProducer, kc.closeCh, nil
 	}
 	if len(kc.brokers) == 0 {
-		return nil, errors.New("kafka brokers not configured")
+		return nil, nil, errors.New("kafka brokers not configured")
 	}
 	cfg := newProducerConfig(kc.version, true)
 	p, err := sarama.NewAsyncProducer(kc.brokers, cfg)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	done := make(chan struct{})
 	go func() {
@@ -147,48 +225,95 @@ func (kc *KafkaProduct) getOrInitPushProducer() (sarama.AsyncProducer, error) {
 	}()
 	kc.pushProducer = p
 	kc.pushDone = done
-	return p, nil
+	kc.pushWG.Add(1)
+	return p, kc.closeCh, nil
 }
 
-// 发送消息(异步，等待单条确认，保持向后兼容)
+func (kc *KafkaProduct) enqueuePush(in chan<- *sarama.ProducerMessage, closeCh <-chan struct{}, msg *sarama.ProducerMessage) error {
+	// 快速路径：缓冲未满时直接入队，避免分配 timer
+	select {
+	case in <- msg:
+		return nil
+	default:
+	}
+
+	timeout := kc.pushTimeout
+	if timeout <= 0 {
+		timeout = defaultAsyncPushTimeout
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case in <- msg:
+		return nil
+	case <-closeCh:
+		return errors.New("kafka producer is closed")
+	case <-timer.C:
+		return ErrKafkaPushTimeout
+	}
+}
+
+// 发送消息(异步，等待单条确认，带超时保护，保持向后兼容)
 func (kc *KafkaProduct) AsyncSend(topic, data string) (int32, int64, error) {
-	if kc == nil || kc.asyncProducer == nil {
+	if kc == nil {
 		return 0, 0, errors.New("kafka async producer is not initialized")
 	}
 	kc.asyncMu.Lock()
 	defer kc.asyncMu.Unlock()
+	if kc.asyncProducer == nil {
+		return 0, 0, errors.New("kafka async producer is not initialized")
+	}
+
+	timeout := kc.sendTimeout
+	if timeout <= 0 {
+		timeout = defaultAsyncSendTimeout
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
 	p := kc.asyncProducer
-	p.Input() <- &sarama.ProducerMessage{
+	msg := &sarama.ProducerMessage{
 		Topic: topic,
 		Value: sarama.StringEncoder(data),
 	}
+	select {
+	case p.Input() <- msg:
+	case <-timer.C:
+		return 0, 0, ErrKafkaSendTimeout
+	}
+
 	select {
 	case res := <-p.Successes():
 		return res.Partition, res.Offset, nil
 	case err := <-p.Errors():
 		log.Errorln("Produced message failure: ", err)
 		return 0, 0, err
+	case <-timer.C:
+		return 0, 0, ErrKafkaSendTimeout
 	}
 }
 
 // AsyncPush 真正非阻塞的异步推送（后台按 10ms / 500 条自动攒批 + LZ4 压缩发送）。
-// 适用于高吞吐日志、流量备份等无需逐条等待 ACK 的场景；程序退出前建议调用 Close() 刷出缓冲。
+// 缓冲满时最多等待 5s 即返回 ErrKafkaPushTimeout，避免 Kafka 故障拖死业务协程；
+// 程序退出前建议调用 Close() 或 CloseAllKafka() 刷出缓冲。
 func (kc *KafkaProduct) AsyncPush(topic, data string) error {
 	if kc == nil {
 		return errors.New("kafka producer is nil")
 	}
-	p, err := kc.getOrInitPushProducer()
+	p, closeCh, err := kc.getOrInitPushProducer()
 	if err != nil {
 		return err
 	}
-	p.Input() <- &sarama.ProducerMessage{
+	defer kc.pushWG.Done()
+
+	return kc.enqueuePush(p.Input(), closeCh, &sarama.ProducerMessage{
 		Topic: topic,
 		Value: sarama.StringEncoder(data),
-	}
-	return nil
+	})
 }
 
-// AsyncPushBatch 批量非阻塞异步推送
+// AsyncPushBatch 批量非阻塞异步推送（带超时保护，防止 Broker 异常时永久阻塞）
 func (kc *KafkaProduct) AsyncPushBatch(topic string, dataList []string) error {
 	if kc == nil {
 		return errors.New("kafka producer is nil")
@@ -196,15 +321,19 @@ func (kc *KafkaProduct) AsyncPushBatch(topic string, dataList []string) error {
 	if len(dataList) == 0 {
 		return nil
 	}
-	p, err := kc.getOrInitPushProducer()
+	p, closeCh, err := kc.getOrInitPushProducer()
 	if err != nil {
 		return err
 	}
+	defer kc.pushWG.Done()
+
 	in := p.Input()
 	for _, data := range dataList {
-		in <- &sarama.ProducerMessage{
+		if err := kc.enqueuePush(in, closeCh, &sarama.ProducerMessage{
 			Topic: topic,
 			Value: sarama.StringEncoder(data),
+		}); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -212,10 +341,16 @@ func (kc *KafkaProduct) AsyncPushBatch(topic string, dataList []string) error {
 
 // 发送消息(同步)
 func (kc *KafkaProduct) SyncSend(topic, data string) (int32, int64, error) {
-	if kc == nil || kc.syncProcuder == nil {
+	if kc == nil {
 		return 0, 0, errors.New("kafka sync producer is not initialized")
 	}
-	partition, offset, err := kc.syncProcuder.SendMessage(&sarama.ProducerMessage{
+	kc.pushMu.RLock()
+	sp := kc.syncProcuder
+	kc.pushMu.RUnlock()
+	if sp == nil {
+		return 0, 0, errors.New("kafka sync producer is not initialized")
+	}
+	partition, offset, err := sp.SendMessage(&sarama.ProducerMessage{
 		Topic: topic,
 		Value: sarama.StringEncoder(data),
 	})
@@ -224,7 +359,13 @@ func (kc *KafkaProduct) SyncSend(topic, data string) (int32, int64, error) {
 
 // SyncSendBatch 批量同步发送（单次调用批量提交给 Broker 并等待确认，显著减少 RTT）
 func (kc *KafkaProduct) SyncSendBatch(topic string, dataList []string) error {
-	if kc == nil || kc.syncProcuder == nil {
+	if kc == nil {
+		return errors.New("kafka sync producer is not initialized")
+	}
+	kc.pushMu.RLock()
+	sp := kc.syncProcuder
+	kc.pushMu.RUnlock()
+	if sp == nil {
 		return errors.New("kafka sync producer is not initialized")
 	}
 	if len(dataList) == 0 {
@@ -237,7 +378,7 @@ func (kc *KafkaProduct) SyncSendBatch(topic string, dataList []string) error {
 			Value: sarama.StringEncoder(data),
 		}
 	}
-	return kc.syncProcuder.SendMessages(msgs)
+	return sp.SendMessages(msgs)
 }
 
 func (kc *KafkaProduct) Close() error {
@@ -247,11 +388,18 @@ func (kc *KafkaProduct) Close() error {
 	var firstErr error
 
 	kc.pushMu.Lock()
+	alreadyClosed := kc.closed
 	kc.closed = true
+	if !alreadyClosed && kc.closeCh != nil {
+		close(kc.closeCh)
+	}
 	pushProd := kc.pushProducer
 	pushDone := kc.pushDone
 	kc.pushProducer = nil
 	kc.pushMu.Unlock()
+
+	// 等待在途 AsyncPush 退出后再关闭底层 producer，避免向已关闭通道写入导致 panic
+	kc.pushWG.Wait()
 	if pushProd != nil {
 		if err := pushProd.Close(); err != nil && firstErr == nil {
 			firstErr = err
@@ -261,22 +409,47 @@ func (kc *KafkaProduct) Close() error {
 		}
 	}
 
-	if kc.asyncProducer != nil {
-		if err := kc.asyncProducer.Close(); err != nil && firstErr == nil {
+	kc.asyncMu.Lock()
+	asyncProd := kc.asyncProducer
+	kc.asyncProducer = nil
+	kc.asyncMu.Unlock()
+	if asyncProd != nil {
+		if err := asyncProd.Close(); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
-	if kc.syncProcuder != nil {
-		if err := kc.syncProcuder.Close(); err != nil && firstErr == nil {
+
+	kc.pushMu.Lock()
+	syncProd := kc.syncProcuder
+	kc.syncProcuder = nil
+	baseCli := kc.baseClient
+	kc.baseClient = nil
+	kc.pushMu.Unlock()
+	if syncProd != nil {
+		if err := syncProd.Close(); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
-	if kc.baseClient != nil {
-		if err := kc.baseClient.Close(); err != nil && firstErr == nil {
+	if baseCli != nil {
+		if err := baseCli.Close(); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
 	return firstErr
+}
+
+func newConsumerConfig(kfversion sarama.KafkaVersion) *sarama.Config {
+	saramaConfig := sarama.NewConfig()
+	saramaConfig.Version = kfversion
+	saramaConfig.Net.DialTimeout = 5 * time.Second
+	saramaConfig.Net.ReadTimeout = 10 * time.Second
+	saramaConfig.Net.WriteTimeout = 10 * time.Second
+	saramaConfig.Consumer.Return.Errors = true
+	saramaConfig.Consumer.Retry.Backoff = 5 * time.Second
+	saramaConfig.Consumer.Group.Heartbeat.Interval = 3 * time.Second
+	saramaConfig.Consumer.Group.Session.Timeout = 20 * time.Second
+	saramaConfig.Consumer.Group.Rebalance.GroupStrategies = []sarama.BalanceStrategy{sarama.BalanceStrategySticky}
+	return saramaConfig
 }
 
 func SetupKafkaConsumer(ctx context.Context, topic, groupID string, handler sarama.ConsumerGroupHandler, name ...string) error {
@@ -303,37 +476,54 @@ func SetupKafkaConsumer(ctx context.Context, topic, groupID string, handler sara
 		return errors.New("SetupKafkaConsumer ParseKafkaVersion err:" + err.Error())
 	}
 	//初始化kafka配置
-	saramaConfig := sarama.NewConfig()
-	saramaConfig.Version = kfversion
-
-	//saramaConfig.Consumer.Return.Errors = false
-	//saramaConfig.Consumer.MaxWaitTime = 500 * time.Millisecond
-	saramaConfig.Consumer.Retry.Backoff = 5 * time.Second
-	saramaConfig.Consumer.Group.Session.Timeout = 20 * time.Second
+	saramaConfig := newConsumerConfig(kfversion)
 
 	group, err := sarama.NewConsumerGroup(strings.Split(v.Host, ","), groupID, saramaConfig) // 开始连接kafka服务器
 	if err != nil {
 		return errors.New("SetupKafkaConsumer connect kafka failed,err:" + err.Error())
 	}
-	defer group.Close()
 
-	//for是应对 consumer rebalance
+	errDone := make(chan struct{})
+	go func() {
+		defer close(errDone)
+		for cgErr := range group.Errors() {
+			log.Errorf("mq SetupKafkaConsumer group err (topic=%s group=%s): %v", topic, groupID, cgErr)
+		}
+	}()
+	defer func() {
+		_ = group.Close()
+		<-errDone
+	}()
+
+	//for是应对 consumer rebalance，失败时采用指数退避防止刷日志/重连风暴
 	topics := []string{topic}
+	backoff := time.Second
+	const maxBackoff = 5 * time.Second
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		// 启动kafka消费组模式，消费的逻辑在上面的 ConsumeClaim 这个方法里
 		err := group.Consume(ctx, topics, handler)
-		if err != nil {
-			log.Info("mq SetupKafkaConsumer consume err:", err)
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(time.Second):
+		if err == nil {
+			backoff = time.Second
+			continue
+		}
+		log.Errorf("mq SetupKafkaConsumer consume err (topic=%s group=%s): %v", topic, groupID, err)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+		if backoff < maxBackoff {
+			backoff *= 2
+			if backoff > maxBackoff {
+				backoff = maxBackoff
 			}
 		}
 	}
