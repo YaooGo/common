@@ -33,6 +33,95 @@ func TestKafkaNoArgsAndNilProducerSafe(t *testing.T) {
 	}
 }
 
+type controlledAsyncProducer struct {
+	sarama.AsyncProducer
+	input     chan *sarama.ProducerMessage
+	successes chan *sarama.ProducerMessage
+	failures  chan *sarama.ProducerError
+}
+
+func (p controlledAsyncProducer) Input() chan<- *sarama.ProducerMessage { return p.input }
+func (p controlledAsyncProducer) Successes() <-chan *sarama.ProducerMessage {
+	return p.successes
+}
+func (p controlledAsyncProducer) Errors() <-chan *sarama.ProducerError { return p.failures }
+
+func TestAsyncSendIgnoresLateResults(t *testing.T) {
+	for _, lateFailure := range []bool{false, true} {
+		name := "success"
+		if lateFailure {
+			name = "failure"
+		}
+		t.Run(name, func(t *testing.T) {
+			producer := controlledAsyncProducer{
+				input:     make(chan *sarama.ProducerMessage, 1),
+				successes: make(chan *sarama.ProducerMessage, 1),
+				failures:  make(chan *sarama.ProducerError, 1),
+			}
+			kafka := &KafkaProduct{asyncProducer: producer, sendTimeout: 20 * time.Millisecond}
+			if _, _, err := kafka.AsyncSend("alerts", "first"); !errors.Is(err, ErrKafkaSendTimeout) {
+				t.Fatalf("first send: expected timeout, got %v", err)
+			}
+			var first *sarama.ProducerMessage
+			select {
+			case first = <-producer.input:
+			default:
+				t.Fatal("first send timed out before submission")
+			}
+			first.Offset = 77
+			if lateFailure {
+				producer.failures <- &sarama.ProducerError{Msg: first, Err: sarama.ErrRequestTimedOut}
+			} else {
+				producer.successes <- first
+			}
+			if _, offset, err := kafka.AsyncSend("alerts", "second"); !errors.Is(err, ErrKafkaSendTimeout) {
+				t.Fatalf("second send received no result of its own, got offset=%d err=%v", offset, err)
+			}
+		})
+	}
+}
+
+func TestAsyncSendDrainsLateResultBeforeSubmittingNextMessage(t *testing.T) {
+	producer := controlledAsyncProducer{
+		input:     make(chan *sarama.ProducerMessage),
+		successes: make(chan *sarama.ProducerMessage),
+		failures:  make(chan *sarama.ProducerError),
+	}
+	kafka := &KafkaProduct{asyncProducer: producer, sendTimeout: time.Second}
+	deadline := time.After(2 * time.Second)
+	done := make(chan struct{})
+	var partition int32
+	var offset int64
+	var sendErr error
+	go func() {
+		defer close(done)
+		partition, offset, sendErr = kafka.AsyncSend("alerts", "current")
+	}()
+
+	// 模拟生产者必须先交付上一条回执，才会读取下一条消息。
+	select {
+	case producer.successes <- &sarama.ProducerMessage{Offset: 77}:
+	case <-deadline:
+		t.Fatal("producer blocked on the late confirmation")
+	}
+	var current *sarama.ProducerMessage
+	select {
+	case current = <-producer.input:
+	case <-deadline:
+		t.Fatal("current message was not submitted")
+	}
+	current.Partition, current.Offset = 2, 78
+	select {
+	case producer.successes <- current:
+	case <-deadline:
+		t.Fatal("current confirmation was not received")
+	}
+	<-done
+	if sendErr != nil || partition != 2 || offset != 78 {
+		t.Fatalf("current send: got partition=%d offset=%d err=%v", partition, offset, sendErr)
+	}
+}
+
 func TestProducerConfigTuning(t *testing.T) {
 	syncCfg := newProducerConfig("2.8.0", false)
 	if syncCfg.Producer.Compression != sarama.CompressionLZ4 {

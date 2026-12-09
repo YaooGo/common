@@ -15,8 +15,9 @@ var (
 	kafkaProcuctClient = make(map[string]*KafkaProduct, 0)
 	dbMutex            sync.RWMutex
 
-	ErrKafkaPushTimeout = errors.New("kafka async push timeout: buffer full or broker unavailable")
-	ErrKafkaSendTimeout = errors.New("kafka async send timeout")
+	ErrKafkaPushTimeout         = errors.New("kafka async push timeout: buffer full or broker unavailable")
+	ErrKafkaSendTimeout         = errors.New("kafka async send timeout")
+	errKafkaAsyncProducerClosed = errors.New("kafka async producer is closed")
 )
 
 const (
@@ -254,7 +255,7 @@ func (kc *KafkaProduct) enqueuePush(in chan<- *sarama.ProducerMessage, closeCh <
 	}
 }
 
-// 发送消息(异步，等待单条确认，带超时保护，保持向后兼容)
+// AsyncSend 提交消息并等待该消息的确认。提交后超时，消息仍可能送达。
 func (kc *KafkaProduct) AsyncSend(topic, data string) (int32, int64, error) {
 	if kc == nil {
 		return 0, 0, errors.New("kafka async producer is not initialized")
@@ -277,20 +278,30 @@ func (kc *KafkaProduct) AsyncSend(topic, data string) (int32, int64, error) {
 		Topic: topic,
 		Value: sarama.StringEncoder(data),
 	}
-	select {
-	case p.Input() <- msg:
-	case <-timer.C:
-		return 0, 0, ErrKafkaSendTimeout
-	}
-
-	select {
-	case res := <-p.Successes():
-		return res.Partition, res.Offset, nil
-	case err := <-p.Errors():
-		log.Errorln("Produced message failure: ", err)
-		return 0, 0, err
-	case <-timer.C:
-		return 0, 0, ErrKafkaSendTimeout
+	// 入队前也接收迟到的回执，避免无缓冲的回执通道阻塞生产者。
+	input, successes, failures := p.Input(), p.Successes(), p.Errors()
+	for {
+		select {
+		case input <- msg:
+			input = nil
+		case result, ok := <-successes:
+			if !ok {
+				return 0, 0, errKafkaAsyncProducerClosed
+			}
+			if result == msg {
+				return result.Partition, result.Offset, nil
+			}
+		case failure, ok := <-failures:
+			if !ok {
+				return 0, 0, errKafkaAsyncProducerClosed
+			}
+			log.Errorln("Produced message failure: ", failure)
+			if failure.Msg == msg {
+				return 0, 0, failure
+			}
+		case <-timer.C:
+			return 0, 0, ErrKafkaSendTimeout
+		}
 	}
 }
 
