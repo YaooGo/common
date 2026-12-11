@@ -1,99 +1,157 @@
-# mq组件使用说明
+# mq 消息队列组件
 
-## 一.kafka组件
+`github.com/YaooGo/common/mq` 封装了 Kafka（基于 `github.com/Shopify/sarama`）和 RabbitMQ（基于 `github.com/streadway/amqp`）的生产与消费能力。
 
-### 1.添加配置项
+---
 
-> 在config.json中添加配置项，配置格式如下：<br>
+## 一、Kafka 组件
 
-```
-"kafka": {
+### 1. 添加配置项
+
+在 `config.json` 中添加 `kafka` 配置项（详见 [config 组件文档](../config/README.md)）：
+
+```json
+{
+  "kafka": {
     "default": {
-        "host": "192.168.0.114:9092,192.168.0.123:9092,192.168.0.124:9092",
-        "version": "2.3.1"
+      "host": "127.0.0.1:9092,127.0.0.1:9093,127.0.0.1:9094",
+      "version": "2.3.1"
     },
-    "kafakab": {
-        "host": "192.168.0.114:9092,192.168.0.123:9092,192.168.0.124:9092",
-        "version": "2.3.1"
-    }
-}
-```
-
-> 配置项目中至少有一个键值为default的配置，否则初始化会报错<br>
-> 其中host参数是kafka服务地址，集群使用逗号隔开。version参数是kafka版本（消费组使用）；
-
-### 1.向kafk发送消息
-
-### （1）通过配置文件初始化
-
-> 在main函数中添加初始化语句
-
-```
-import 	"github.com/YaooGo/common/mq"
-
-func main() {
-    ......
-    mq.KafkaProductSetup()
-    ......
-}
-```
-
-> 初始化语句必须在log和config初始化语句之后
-
-#### (2)发送消息
-
-```
-import 	"github.com/YaooGo/common/mq"
-
-//异步发送实例
-func kafka1() {
-  mqClient, err := mq.NewKafkaProduct()  //获取配置中名称为default的生产者实例
-  if err != nil {
-    fmt.Println(err)
-    return
-  }
-  for i := 0; i < 20; i++ {
-    fmt.Println("异步发送：", i)
-    messeage := "异步发送test " + strconv.Itoa(i)
-    par, off, err := mqClient.AsyncSend("test0128", messeage)
-    fmt.Println(par, off, err)
-    if err != nil {
-      fmt.Println(err)
-    }
-  }
-}
-
-//同步发送示例
-func kafka2() {
-  fmt.Println("同步发送开始")
-  mqClient, err := mq.NewKafkaProduct("kafakab") //获取配置中名称为kafakab的生产者实例
-  if err != nil {
-    fmt.Println(err)
-    return
-  }
-  for i := 20; i < 40; i++ {
-    fmt.Println("同步发送：", i)
-    messeage := "同步发送test " + strconv.Itoa(i)
-    par, off, err := mqClient.SyncSend("test0128", messeage)
-    fmt.Println(par, off, err)
-    if err != nil {
-      fmt.Println(err)
+    "kafka_b": {
+      "host": "127.0.0.1:9092",
+      "version": "2.3.1"
     }
   }
 }
 ```
 
-### 2.接收kafka消息(消费组模式)
+> 说明：
+> - 顶层 `kafka` 对象中**至少需要包含**键名为 `default` 的配置项，否则初始化生产者会失败。
+> - `host`：Kafka Broker 地址，集群多个地址使用英文逗号 `,` 分隔。
+> - `version`：Kafka 协议版本（消费组模式要求 `>= 0.10.2.0`）。
 
-```
+### 2. Kafka 生产者
+
+#### （1）初始化与关闭
+
+在 `main` 函数中初始化（必须在 `config` 和 `logger` 初始化之后），并在程序退出前调用 `mq.CloseAllKafka()` 刷出缓冲并关闭连接：
+
+```go
+package main
+
 import (
+	"log"
+
+	"github.com/YaooGo/common/config"
+	"github.com/YaooGo/common/logger"
 	"github.com/YaooGo/common/mq"
 )
 
-//声明一个继承sarama.ConsumerGroupHandler接口的结构体
-//该结构体必须有Setup、Cleanup、ConsumeClaim三个方法
-type DynamicSyncHandler struct {
+func main() {
+	if err := config.NewConfig("./config.json"); err != nil {
+		log.Fatalf("init config failed: %v", err)
+	}
+	if err := logger.Setup(); err != nil {
+		log.Fatalf("init logger failed: %v", err)
+	}
+
+	// 推荐使用 KafkaProductSetupWithError，避免直接 panic
+	if err := mq.KafkaProductSetupWithError(); err != nil {
+		log.Fatalf("init kafka producer failed: %v", err)
+	}
+	defer mq.CloseAllKafka()
+
+	// 或使用兼容接口（初始化失败会 panic）：
+	// mq.KafkaProductSetup()
 }
+```
+
+#### （2）发送方式说明
+
+通过 `mq.NewKafkaProduct(name ...string)` 获取指定实例（不传参默认取 `"default"`），支持以下发送方式：
+
+| 方法 | 说明 |
+| :--- | :--- |
+| `AsyncPush(topic, data string) error` | **高吞吐非阻塞异步推送**（推荐）：后台按 10ms / 500 条 / 512KB 自动攒批 + LZ4 压缩；缓冲满时最多等待 5s 返回 `ErrKafkaPushTimeout`，避免拖死业务协程 |
+| `AsyncPushBatch(topic string, dataList []string) error` | 批量非阻塞异步推送（带背压超时保护） |
+| `AsyncSend(topic, data string) (int32, int64, error)` | 提交消息并等待当前消息确认，返回 `partition` 与 `offset`（超时 30s 返回 `ErrKafkaSendTimeout`） |
+| `SyncSend(topic, data string) (int32, int64, error)` | 同步发送单条消息并等待确认，返回 `partition` 与 `offset` |
+| `SyncSendBatch(topic string, dataList []string) error` | 批量同步发送，单次批量提交并等待确认，减少网络 RTT |
+| `Close() error` | 刷出缓冲并关闭当前生产者实例 |
+
+使用示例：
+
+```go
+import (
+	"fmt"
+	"strconv"
+
+	"github.com/YaooGo/common/mq"
+)
+
+// 高吞吐非阻塞异步推送示例（推荐）
+func kafkaAsyncPushDemo() {
+	client, err := mq.NewKafkaProduct() // 默认获取 "default" 实例
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	for i := 0; i < 20; i++ {
+		msg := "async push message " + strconv.Itoa(i)
+		if err := client.AsyncPush("demo_topic", msg); err != nil {
+			fmt.Println("push failed:", err)
+		}
+	}
+}
+
+// 同步发送示例（指定实例名）
+func kafkaSyncSendDemo() {
+	client, err := mq.NewKafkaProduct("kafka_b")
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	for i := 0; i < 20; i++ {
+		msg := "sync send message " + strconv.Itoa(i)
+		partition, offset, err := client.SyncSend("demo_topic", msg)
+		if err != nil {
+			fmt.Println("sync send failed:", err)
+			continue
+		}
+		fmt.Printf("sent to partition=%d offset=%d\n", partition, offset)
+	}
+}
+```
+
+### 3. Kafka 消费者（消费组模式）
+
+```go
+func SetupKafkaConsumer(ctx context.Context, topic, groupID string, handler sarama.ConsumerGroupHandler, name ...string) error
+```
+
+- `ctx`：上下文（取消 `ctx` 可优雅停止消费循环）。
+- `topic`：订阅的 Topic 名称。
+- `groupID`：消费组名称。
+- `handler`：实现 `sarama.ConsumerGroupHandler` 接口的结构体。
+- `name`：可选，对应 `config.json` 中 `kafka` 的实例名，默认 `"default"`。
+
+> 内置 Sticky 重平衡策略与消费异常指数退避重连（1s ~ 5s），消费组错误日志自动输出。
+
+使用示例：
+
+```go
+package main
+
+import (
+	"context"
+
+	"github.com/Shopify/sarama"
+	"github.com/YaooGo/common/mq"
+	log "github.com/sirupsen/logrus"
+)
+
+// 实现 sarama.ConsumerGroupHandler 接口（Setup / Cleanup / ConsumeClaim）
+type DynamicSyncHandler struct{}
 
 func (DynamicSyncHandler) Setup(_ sarama.ConsumerGroupSession) error {
 	return nil
@@ -103,103 +161,102 @@ func (DynamicSyncHandler) Cleanup(_ sarama.ConsumerGroupSession) error {
 	return nil
 }
 
-// 这个方法用来消费消息的
-func (h DynamicSyncHandler) ConsumeClaim(sess sarama.ConsumerGroupSession, claim sarama.ConsumerGroupClaim) error {
-	// 获取消息
+func (DynamicSyncHandler) ConsumeClaim(sess sarama.ConsumerGroupSession, claim sarama.ConsumerGroupClaim) error {
 	for msg := range claim.Messages() {
-		log.Info("ConsumeClaim receive message topic:%q,partition:%d,offset:%d,msgkey:%s,msgvalue:%s \n", msg.Topic, msg.Partition, msg.Offset, string(msg.Key), string(msg.Value))
+		log.Infof(
+			"ConsumeClaim receive message topic=%q partition=%d offset=%d key=%s value=%s",
+			msg.Topic, msg.Partition, msg.Offset, string(msg.Key), string(msg.Value),
+		)
 
-		/**
-		**注：此处写处理消息的代码
-		**/
+		// 在此处编写业务处理逻辑
 
-		// 将消息标记为已使用
+		// 标记消息已消费
 		sess.MarkMessage(msg, "")
 	}
 	return nil
 }
 
-//启动kafka监听
-func main() {
-	ctx := context.Background()
+func startConsumer(ctx context.Context) {
 	handler := DynamicSyncHandler{}
-	//参数分别为上下分、topic名称、组名称（自己起）、回调结构体、使用的配置项
-	err := mq.SetupKafkaConsumer(ctx, "dynamic_sync", "flowanalysis", handler, "default")
-	if err != nil {
-		log.Info("DynamicSync,err:", err)
+	if err := mq.SetupKafkaConsumer(ctx, "dynamic_sync", "demo_group", handler, "default"); err != nil {
+		log.Errorf("SetupKafkaConsumer exited: %v", err)
 	}
 }
-
 ```
 
-## 二.rabbitmq组件
+---
 
-### 1.添加配置项
+## 二、RabbitMQ 组件
 
-> 在config.json中添加配置项，配置格式如下：<br>
+### 1. 添加配置项
 
-```
-"rabbitmq":{
-    "url":"amqp://user:password@127.0.0.1:5672/palm",
-    "appid": "decision"
+在 `config.json` 中添加 `rabbitmq` 配置项：
+
+```json
+{
+  "rabbitmq": {
+    "url": "amqp://user:password@127.0.0.1:5672/vhost",
+    "appid": "demo-service"
+  }
 }
 ```
 
-> 其中url代表rabbitmq链接地址,user表示用户名,password表示密码,127.0.0.1:5672表示ip和端口；
-> appid表示该模块唯一的应用id,可自行定义
+- `url`：RabbitMQ AMQP 连接地址（包含用户名、密码、主机、端口与 vhost）。
+- `appid`：当前应用标识，发布消息时会写入 `amqp.Publishing.AppId`。
 
-### 2.通过topic模式向rabbitmq发送消息
+### 2. 初始化与关闭
 
+可在程序启动时调用 `mq.RabbitMQSetup()` 初始化（若未显式初始化，首次调用 `mq.NewRabbitMQ()` 时也会自动初始化），退出时调用 `Close()` 释放连接：
+
+```go
+mq.RabbitMQSetup()
+defer mq.NewRabbitMQ().Close()
 ```
+
+### 3. Topic 模式发送消息
+
+```go
 import (
 	"github.com/YaooGo/common/mq"
 )
 
-func Productmsg(msgBody string) error {
-	exChangeName := "gwtextexchange"
-	routingKeyName := "gwtestrounkey"
-	correlationId := "1"
-	replyTo := "3"
-	err := mq.NewRabbitMQ().RabbitmqTopicProducer(exChangeName, routingKeyName, correlationId, replyTo, msgBody)
-	if err != nil {
-		return err
-	}
-	return nil
+func PublishMessage(msgBody string) error {
+	exchangeName := "demo_exchange"
+	routingKey := "demo.routing.key"
+	correlationID := "req-1"
+	replyTo := "reply_queue"
+	return mq.NewRabbitMQ().RabbitmqTopicProducer(exchangeName, routingKey, correlationID, replyTo, msgBody)
 }
 ```
 
-### 3.通过topic模式接收rabbitmq消息
+### 4. Topic 模式消费消息
 
-```
-import (
+`RabbitmqTopicConsumer` 采用手动应答（`autoAck=false`），并在底层通道断开时自动重连并恢复消费。回调函数中处理完毕后需手动调用 `message.Ack(false)`：
 
-)
+```go
 import (
-    "github.com/YaooGo/common/mq"
 	"fmt"
+
+	"github.com/YaooGo/common/mq"
 	"github.com/streadway/amqp"
 )
 
 const (
-	EXCHANGENAME   = "gwtextexchange"
-	QUEUENAME      = "gwtestqueue"
-	ROUTINGKEYNAME = "gwtestrounkey"
+	exchangeName = "demo_exchange"
+	queueName    = "demo_queue"
+	routingKey   = "demo.routing.key"
 )
 
-func TaskQueue() {
-	defer func() {
-		if err := recover(); err != nil {
-			fmt.Printf("%s\n", err)
-		}
-	}()
-	err := mq.NewRabbitMQ().RabbitmqTopicConsumer(EXCHANGENAME, QUEUENAME, ROUTINGKEYNAME, TaskQueueHandel)
-	if err != nil {
-		fmt.Println(err)
+func StartRabbitConsumer() {
+	if err := mq.NewRabbitMQ().RabbitmqTopicConsumer(exchangeName, queueName, routingKey, handleMessage); err != nil {
+		fmt.Println("rabbitmq consumer error:", err)
 	}
 }
 
-func TaskQueueHandel(message *amqp.Delivery) {
-	defer message.Ack(true)
-	fmt.Println(string(message.Body))
+func handleMessage(message *amqp.Delivery) {
+	defer func() {
+		_ = message.Ack(false)
+	}()
+	fmt.Println("received:", string(message.Body))
 }
 ```

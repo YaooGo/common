@@ -1,162 +1,137 @@
-# file组件使用说明
+# file 文件组件
 
-## 一.文件基础操作功能列表
+`github.com/YaooGo/common/file` 提供常用的文件/目录操作封装，以及 CSV 文件读写能力（支持自动去除 UTF-8 BOM 和 GBK 转 UTF-8）。
 
-### 1.读取文件到字节流
+## 一、文件基础操作
 
-> func ReadFile(path string) ([]byte, error)<br>
-> 参数说明：<br>
-> path——文件路径
+| 函数签名 | 说明 |
+| :--- | :--- |
+| `ReadFile(path string) ([]byte, error)` | 读取文件全部内容到字节切片 |
+| `WriteFile(fileName string, strTest []byte) error` | 将字节切片写入文件（不存在则创建，已存在则以 `O_APPEND` 方式**追加**写入） |
+| `CheckFileExist(fileName string) bool` | 判断文件或目录是否存在 |
+| `IsDir(path string) bool` | 判断路径是否为目录 |
+| `IsFile(path string) bool` | 判断路径是否为普通文件 |
+| `CreateDir(path string) error` | 递归创建目录（若已存在则直接返回 `nil`） |
+| `RemoveFile(path string) error` | 删除指定文件或空目录 |
+| `GetFileTmpName(preString string, rand int) string` | 生成随机临时文件名，格式为 `<preString>_<UnixNano>_<随机串>` |
+| `GetRandomString(n int) string` | 生成指定长度的字母数字随机字符串 |
 
-### 2.写入字节流到文件
+## 二、CSV 便捷操作
 
-> func WriteFile(fileName string, strTest []byte) error<br>
-> 参数说明：<br>
-> fileName——文件路径<br>
-> strTest—字节流
+### 1. 读取本地 CSV 文件
 
-### 3.验证文件或目录是否存在
-
-> func CheckFileExist(fileName string) bool<br>
-> 参数说明：<br>
-> fileName——文件路径
-
-### 4.判断所给路径是否为文件夹
-
-> func IsDir(path string) bool<br>
-> 参数说明：<br>
-> path——文件夹路径
-
-### 5.判断所给路径是否为文件
-
-> func IsFile(path string) bool <br>
-> 参数说明：<br>
-> path——文件路径
-
-### 6.递归创建文件夹
-
-> func CreateDir(filePath string) error <br>
-> 参数说明：<br>
-> path——文件夹路径
-
-### 7.删除文件
-
-> func RemoveFile(path string) error<br>
-> 参数说明：<br>
-> path——文件路径
-
-### 8.获取一个随机的临时文件名
-
-> func GetFileTmpName(preString string, rand int) string<br>
-> 参数说明：<br>
-> preString——临时文件名前缀
-> rand——临时文件名中随机数位数
-
-## 二.csv文件操作
-
-### 1.从csv文件中读取csv数据
-
-#### 函数说明
-
-> func ReadCsv(filewithpath string) (data [][]string, err error)<br>
-> 输入参数：<br>
-> filewithpath——csv文件路径<br>
-> 返回结果：<br>
-> data——csv数据内容<br>
-> err——错误信息<br>
-
-#### 使用示例
-
+```go
+func ReadCsv(filepath string) ([][]string, error)
 ```
+
+- `filepath`：CSV 文件路径。
+- 返回二维字符串切片 `[][]string`，会自动去除首行首列的 UTF-8 BOM（`\xEF\xBB\xBF`），并将非 UTF-8 单元格按 GBK 解码为 UTF-8。
+
+```go
 import (
-    "github.com/YaooGo/common/file"
-)
-datastring, err := file.ReadCsv("./tempPath.csv")
-fmt.Println(stringp1, err)
-```
+	"fmt"
 
-#### 其他说明
-
-> 该方法会自动将gbk格式自动转换为utf8<br>
-
-### 2.从表单文件中读取csv数据
-
-#### 函数说明
-
-> func ReadCsvFromFormfile(file io.Reader) (data [][]string,err error)<br>
-> 输入参数：<br>
-> file——表单文件句柄<br>
-> 返回结果：<br>
-> data——csv数据内容<br>
-> err——错误信息<br>
-
-#### 使用示例
-
-```
-import (
-    "github.com/YaooGo/common/file"
+	"github.com/YaooGo/common/file"
 )
 
-//控制器函数
-func ReadCsvFromFormfile(c *gin.Context) {
-    formfile, err := c.FormFile("filename") //上传文件的表单名称为filename
-    if err != nil {
-        log.Info("Receive form file err：" + err.Error())
-        server.RespFail(c, 4000, "上传文件出错,错误原因："+err.Error())
-        return
-    }
-    if formfile.Size > 1024*1024*10 { //文件大小校验
-        log.Info("file is so big!")
-        server.RespFail(c, 4000, "文件不能超过10M")
-        return
-    }
-    suffix := filepath.Ext(formfile.Filename) //文件类型校验
-    if suffix != ".csv" {
-        log.Info("file suffix err!")
-        server.RespFail(c, 4000, "文件类型错误")
-        return
-    }
-    files, err := formfile.Open()
-    if err != nil {
-        log.Info("file open fail!")
-        server.RespFail(c, 4000, "文件读取失败")
-        return
-    }
-    defer files.Close() //记得关闭文件
-    data, err := file.ReadCsvFromFormfile(files)
-    fmt.Println(data, err)
+data, err := file.ReadCsv("./demo.csv")
+if err != nil {
+	return err
+}
+fmt.Println(data)
+```
+
+### 2. 从上传表单读取 CSV 数据
+
+```go
+func ReadCsvFromFormfile(file io.Reader) ([][]string, error)
+```
+
+- `file`：实现 `io.Reader` 的表单文件句柄。
+- 同样支持自动去除 UTF-8 BOM 及 GBK 转 UTF-8。
+
+```go
+import (
+	"fmt"
+	"path/filepath"
+
+	"github.com/YaooGo/common/file"
+	"github.com/YaooGo/common/server"
+	"github.com/gin-gonic/gin"
+	log "github.com/sirupsen/logrus"
+)
+
+func UploadCSVHandler(c *gin.Context) {
+	formFile, err := c.FormFile("filename") // 表单字段名为 filename
+	if err != nil {
+		log.Errorf("receive form file err: %v", err)
+		server.RespFail(c, 4000, "上传文件出错："+err.Error())
+		return
+	}
+	if formFile.Size > 10*1024*1024 { // 文件大小校验（10MB）
+		server.RespFail(c, 4000, "文件大小不能超过 10MB")
+		return
+	}
+	if filepath.Ext(formFile.Filename) != ".csv" { // 文件类型校验
+		server.RespFail(c, 4000, "仅支持 .csv 文件")
+		return
+	}
+
+	f, err := formFile.Open()
+	if err != nil {
+		log.Errorf("open form file failed: %v", err)
+		server.RespFail(c, 4000, "文件读取失败")
+		return
+	}
+	defer f.Close()
+
+	data, err := file.ReadCsvFromFormfile(f)
+	if err != nil {
+		server.RespFail(c, 4000, "解析 CSV 失败："+err.Error())
+		return
+	}
+	fmt.Println(data)
+	server.RespSuccess(c, data)
 }
 ```
 
-#### 其他说明
+### 3. 生成 / 追加 CSV 文件
 
-> 该方法会自动将gbk格式自动转换为utf8<br>
-
-### 3.生成csv文件
-
-#### 函数说明
-
-> func CreateCsv(data [][]string, filepath string)(err error)<br>
-> 输入参数：<br>
-> data——写入数据<br>
-> filepath——文件路径<br>
-> 返回结果：<br>
-> err——错误信息<br>
-
-#### 使用示例
-
+```go
+func CreateCsv(data [][]string, filepath string) error
 ```
+
+- `data`：待写入的二维字符串数据。
+- `filepath`：目标 CSV 文件路径。若文件不存在则创建并自动写入 UTF-8 BOM 头（避免 Excel 打开中文乱码）；若文件已存在则追加数据。
+
+```go
 import (
-    "github.com/YaooGo/common/file"
+	"fmt"
+
+	"github.com/YaooGo/common/file"
 )
-var data = [][]string{
-    []string{"列1", "列2", "列3", "列4", "列5"},
-    []string{"列1", "列2", "列3", "列4", "列5"},
+
+data := [][]string{
+	{"列1", "列2", "列3", "列4", "列5"},
+	{"值1", "值2", "值3", "值4", "值5"},
 }
-err := file.CreateCsv(data, "./test2.csv")
-fmt.Println(err)
+if err := file.CreateCsv(data, "./output.csv"); err != nil {
+	fmt.Println("create csv failed:", err)
+}
 ```
 
-#### 其他说明
+## 三、CSV 流式读写接口
 
-> 如果filepath不存在，会新建该文件，否则追加数据；
+对于大文件，可使用 `*file.File` 按行流式读写（操作完毕务必调用 `Close()` 刷新缓冲并关闭句柄）：
+
+| 函数 / 方法 | 说明 |
+| :--- | :--- |
+| `CreateCSV(path string) (*File, error)` | 打开或创建 CSV 文件用于写入（新建时自动写入 UTF-8 BOM） |
+| `OpenCSV(path string) (*File, error)` | 打开已有 CSV 文件用于读取 |
+| `(*File).Write(record []string) error` | 写入单行到缓冲区（需配合 `Flush()` 或 `Close()` 落盘） |
+| `(*File).WriteAll(records [][]string) error` | 批量写入多行并自动 `Flush()` |
+| `(*File).Flush() error` | 将写入缓冲区刷新到磁盘 |
+| `(*File).Read() ([]string, error)` | 逐行读取记录（读到末尾返回 `io.EOF`） |
+| `(*File).ReadAll() ([][]string, error)` | 读取全部剩余记录 |
+| `(*File).Close() error` | 刷新缓冲区（写模式）并关闭底层文件 |
+| `DealCellData(row [][]string) [][]string` | 去除 UTF-8 BOM 并将 GBK 单元格转换为 UTF-8 |

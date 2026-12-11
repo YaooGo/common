@@ -1,253 +1,217 @@
-# redis组件使用说明
+# redis 组件
 
-> 注意：目前该组件仅支持redis-v6版本<br>
+`github.com/YaooGo/common/redis` 基于 [go-redis/v8](https://github.com/go-redis/redis) 封装，支持多实例管理、单机与集群模式、默认超时/连接池参数兜底、启动探测告警及优雅关闭。
 
-## 一.初始化
+## 一、初始化
 
-### 1.添加配置项
+### 1. 添加配置项
 
-> 在config.json中添加配置项，配置格式如下：<br>
+在 `config.json` 中添加 `redis` 配置项（详见 [config 组件文档](../config/README.md)）：
 
-```
-"redis": {
+```json
+{
+  "redis": {
     "default": {
-        "default": "redis://:your_password@127.0.0.1:6379/0?dial_timeout=3&read_timeout=6s&max_retries=2",
-        "cluster": ["redis://:your_password@127.0.0.1:6379/0?dial_timeout=3&read_timeout=6s&max_retries=2"]
+      "default": "redis://:your_password@127.0.0.1:6379/0?dial_timeout=3s&read_timeout=3s&max_retries=2"
     },
-    "local": {
-        "default": "redis://:@127.0.0.1:6379/0?dial_timeout=3&read_timeout=6s&max_retries=2",
-        "cluster": ["redis://:@127.0.0.1:6379/0?dial_timeout=3&read_timeout=6s&max_retries=2"]
+    "cluster_demo": {
+      "cluster": [
+        "127.0.0.1:7001",
+        "127.0.0.1:7002",
+        "127.0.0.1:7003"
+      ],
+      "password": "your_password"
     }
+  }
 }
 ```
 
-> 配置项目中至少有一个键值为default的配置，否则初始化会报错<br>
-> 单个配置项中default字段表示单机部署的redis，cluster表示集群redis，两个配置项至少有一个，如果两个都有，优先使用default配置；
+> 配置说明：
+> - 顶层 `redis` 对象中**必须**包含键名为 `default` 的配置项，否则初始化会返回错误。
+> - 每个实例配置支持 `default`（单机模式 URL）和 `cluster`（集群模式节点列表，支持 `host:port` 或 `redis://...` URL）及可选的 `password` 字段；若 `default` 非空，则优先按单机模式初始化。
+> - 若 URL 中的用户名或密码包含特殊字符（如 `#`、`%`、`&`、`+`、`=`、`?` 等），需进行 URL 编码（例如 `#` 替换为 `%23`）。
+> - 未显式指定参数时的默认兜底值：`DialTimeout=3s`、`ReadTimeout=3s`、`WriteTimeout=3s`、`PoolTimeout=4s`、`IdleTimeout=3m`、`MaxRetries=2`、`MinIdleConns=5`。
 
-### 2.通过配置文件初始化
+### 2. 通过配置文件初始化（推荐）
 
-> 在main函数中添加初始化语句
+在 `main` 函数中初始化（必须在 `config` 和 `logger` 初始化之后）：
 
-```
-import 	"github.com/YaooGo/common/redis"
+```go
+package main
+
+import (
+	"log"
+
+	"github.com/YaooGo/common/config"
+	"github.com/YaooGo/common/logger"
+	"github.com/YaooGo/common/redis"
+)
 
 func main() {
-    ......
-    redis.Setup()
-    ......
+	if err := config.NewConfig("./config.json"); err != nil {
+		log.Fatalf("init config failed: %v", err)
+	}
+	if err := logger.Setup(); err != nil {
+		log.Fatalf("init logger failed: %v", err)
+	}
+
+	// 推荐使用 SetupWithError，避免直接 panic
+	if err := redis.SetupWithError(); err != nil {
+		log.Fatalf("init redis failed: %v", err)
+	}
+	defer redis.Close()
+
+	// 或使用兼容接口（初始化失败会 panic）：
+	// redis.Setup()
 }
 ```
 
-> 初始化语句必须在log和config初始化语句之后
+### 3. 通过参数手动初始化
 
-### 3.通过参数手动初始化
-
-> func SetupByParam(params []string, setType ...string)<br>
-> 输入参数：<br>
-> params——必选参数，初始化参数，至少有一个元素；<br>
-> setType——可选参数，初始化类型，default（单例模式，默认）或cluster（集权模式）；<br>
->
-> 使用示例如下：
-
-```
-import 	"github.com/YaooGo/common/redis"
-func main() {
-    ......
-    redis.SetupByParam([]string{"redis://:@127.0.0.1:6379/0?dial_timeout=3&read_timeout=6s&max_retries=2"},"default")
-    ......
-}
-
+```go
+func SetupByParam(params []string, setType ...string)
 ```
 
-> 在main函数中使用
->
-> 初始化语句必须在log和config初始化语句之后
->
-> 如果账号或密码中含有特殊字符，如#、%、&、+、=、?等，需要url编码，如#替换为%23
+- `params`：必选，连接地址列表（至少包含一个元素）。
+- `setType`：可选，`"default"`（单机模式，默认）或 `"cluster"`（集群模式）。初始化后注册到名为 `"default"` 的实例。
 
-## 三.获取数据库实例
+```go
+// 单机模式
+redis.SetupByParam(
+	[]string{"redis://:your_password@127.0.0.1:6379/0?dial_timeout=3s&read_timeout=3s&max_retries=2"},
+	"default",
+)
+defer redis.Close()
 
-### 1.获取单例实例
-
-> func NewClient(name ...string) (\*RdsClient, error)<br>
-> 输入参数：<br>
-> name——可选参数，实例的名称，与config中redis字段的key值对应，不传默认取default<br>
-> 返回结果：<br>
-> RdsClient——redis数据库实例<br>
-> error——错误信息<br>
-
-### 2.获取集群实例
-
-> func NewCluster(name ...string) (\*RdsCluster, error)<br>
-> 输入参数：<br>
-> name——可选参数，实例的名称，与config中redis字段的key值对应，不传默认取default<br>
-> 返回结果：<br>
-> RdsClient——redis数据库实例<br>
-> error——错误信息<br>
-
-## 四.使用示例
-
-### 1.新增string类型
-
+// 集群模式
+redis.SetupByParam(
+	[]string{"127.0.0.1:7001", "127.0.0.1:7002", "127.0.0.1:7003"},
+	"cluster",
+)
+defer redis.Close()
 ```
-import 	"github.com/YaooGo/common/redis"
 
-type Redis struct{}
-//向default（默认）数据库实例中新增数据
-func (r *Redis) SetString1(ctx context.Context, key string, value string, expirattime int) error {
-	rediscli, err := redis.NewClient()
+## 二、获取客户端实例
+
+### 1. 获取单机实例
+
+```go
+func NewClient(name ...string) (*RdsClient, error)
+```
+
+- `name`：可选，对应 `config.json` 中 `redis` 下的实例名，不传默认取 `"default"`。
+- 返回 `*RdsClient`（内嵌 `*goredis.Client`）和错误信息。
+
+### 2. 获取集群实例
+
+```go
+func NewCluster(name ...string) (*RdsCluster, error)
+```
+
+- `name`：可选，对应 `config.json` 中 `redis` 下的实例名，不传默认取 `"default"`。
+- 返回 `*RdsCluster`（内嵌 `*goredis.ClusterClient`）和错误信息。
+
+## 三、使用示例
+
+### 1. String 读写
+
+```go
+package cache
+
+import (
+	"context"
+	"time"
+
+	"github.com/YaooGo/common/redis"
+)
+
+type CacheRepo struct{}
+
+// 写入默认实例
+func (r *CacheRepo) SetString(ctx context.Context, key, value string, expireSeconds int) error {
+	cli, err := redis.NewClient()
 	if err != nil {
 		return err
 	}
-	err = rediscli.Set(ctx, key, value, time.Duration(expirattime)*time.Second).Err()
-	return err
+	return cli.Set(ctx, key, value, time.Duration(expireSeconds)*time.Second).Err()
 }
-//向local数据库实例中新增数据
-func (r *Redis) SetString2(ctx context.Context, key string, value string, expirattime int) error {
-	rediscli, err := redis.NewClient("local")
+
+// 写入指定命名实例
+func (r *CacheRepo) SetStringToNamed(ctx context.Context, instance, key, value string, expireSeconds int) error {
+	cli, err := redis.NewClient(instance)
 	if err != nil {
 		return err
 	}
-	err = rediscli.Set(ctx, key, value, time.Duration(expirattime)*time.Second).Err()
-	return err
+	return cli.Set(ctx, key, value, time.Duration(expireSeconds)*time.Second).Err()
 }
-```
 
-### 2.查询string
-
-```
-func (r *Redis) Get(ctx context.Context, key string) (string, error) {
-	rediscli, err := redis.NewClient()
+// 读取 String
+func (r *CacheRepo) GetString(ctx context.Context, key string) (string, error) {
+	cli, err := redis.NewClient()
 	if err != nil {
 		return "", err
 	}
-	getRedisString := rediscli.Get(ctx, key)
-	if err := getRedisString.Err(); err != nil {
-		return "", err
-	}
-	return getRedisString.Val(), nil
+	return cli.Get(ctx, key).Result()
 }
 ```
 
-### 3.向链表的末尾插入一个元素
+### 2. List 常用操作
 
-```
-func (r *Redis) SetListRPush(ctx context.Context, key string, value interface{}) error {
-	rediscli, err := redis.NewClient()
+```go
+// 向列表末尾插入单个或多个元素
+func (r *CacheRepo) RPush(ctx context.Context, key string, values ...interface{}) error {
+	cli, err := redis.NewClient()
 	if err != nil {
 		return err
 	}
-	if err := rediscli.RPush(ctx, key, value).Err(); err != nil {
-		return err
-	}
-	return nil
+	return cli.RPush(ctx, key, values...).Err()
 }
-```
 
-### 4.向链表的末尾插入多个元素
-
-```
-func (r *Redis) SetListRPushAll(ctx context.Context, key string, value ...interface{}) error {
-	rediscli, err := redis.NewClient()
+// 向列表头部插入元素
+func (r *CacheRepo) LPush(ctx context.Context, key string, values ...interface{}) error {
+	cli, err := redis.NewClient()
 	if err != nil {
 		return err
 	}
-	if err := rediscli.RPush(ctx, key, value...).Err(); err != nil {
-		return err
-	}
-	return nil
+	return cli.LPush(ctx, key, values...).Err()
 }
-```
 
-### 5.向链表的首位插入一个元素
-
-```
-func (r *Redis) SetListLPush(ctx context.Context, key string, value interface{}) error {
-	rediscli, err := redis.NewClient()
+// 获取列表所有元素
+func (r *CacheRepo) LRangeAll(ctx context.Context, key string) ([]string, error) {
+	cli, err := redis.NewClient()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if err := rediscli.LPush(ctx, key, value).Err(); err != nil {
-		return err
-	}
-	return nil
+	return cli.LRange(ctx, key, 0, -1).Result()
 }
-```
 
-### 6.取出链表中的所有元素
-
-```
-func (r *Redis) GetListLRange(ctx context.Context, key string, auditWaitList *[]string) error {
-	rediscli, err := redis.NewClient()
-	if err != nil {
-		return err
-	}
-	data := rediscli.LRange(ctx, key, 0, -1)
-	if data == nil {
-		return nil
-	}
-	*auditWaitList = data.Val()
-	return nil
-}
-```
-
-### 7.获取链表长度
-
-```
-func (r *Redis) GetListLen(ctx context.Context, key string) (int64, error) {
-	rediscli, err := redis.NewClient()
+// 获取列表长度
+func (r *CacheRepo) LLen(ctx context.Context, key string) (int64, error) {
+	cli, err := redis.NewClient()
 	if err != nil {
 		return 0, err
 	}
-	getKeyLong := rediscli.LLen(ctx, key)
-	if err := getKeyLong.Err(); err != nil {
-		return 0, err
-	}
-	return getKeyLong.Val(), nil
+	return cli.LLen(ctx, key).Result()
 }
-```
 
-### 8.删除链表中所有等于value的元素
-
-```
-func (r *Redis) DeleteListLRem(ctx context.Context, key string, value interface{}) error {
-	rediscli, err := redis.NewClient()
+// 删除列表中等于 value 的元素（count=0 删除全部，count>0 从头部删 count 个，count<0 从尾部删）
+func (r *CacheRepo) LRem(ctx context.Context, key string, count int64, value interface{}) error {
+	cli, err := redis.NewClient()
 	if err != nil {
 		return err
 	}
-	if err := rediscli.LRem(ctx, key, 0, value).Err(); err != nil {
-		return err
-	}
-	return nil
+	return cli.LRem(ctx, key, count, value).Err()
 }
 ```
 
-### 9.删除链表中等于value的元素，并指定删除的个数
+### 3. 删除 Key
 
-```
-func (r *Redis) ListLRem(ctx context.Context, key string, nums int, value interface{}) error {
-	rediscli, err := redis.NewClient()
+```go
+func (r *CacheRepo) DelKey(ctx context.Context, keys ...string) error {
+	cli, err := redis.NewClient()
 	if err != nil {
 		return err
 	}
-	if err := rediscli.LRem(ctx, key, int64(nums), value).Err(); err == nil {
-		return nil
-	}
-	return nil
-}
-```
-
-### 10.删除某个链表
-
-```
-func (r *Redis) DelKey(ctx context.Context, key string) error {
-	rediscli, err := redis.NewClient()
-	if err != nil {
-		return err
-	}
-	if err := rediscli.Del(ctx, key).Err(); err == nil {
-		return nil
-	}
-	return nil
+	return cli.Del(ctx, keys...).Err()
 }
 ```
